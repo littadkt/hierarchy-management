@@ -17,8 +17,16 @@ scheduler = AsyncIOScheduler()
 
 
 async def check_and_spawn_recurring_tasks():
-    """Background job checking for scheduled recurring tasks that are due for generation"""
+    """Background job checking for expired 1-day leaves and scheduled recurring tasks"""
     async with AsyncSessionLocal() as session:
+        try:
+            from app.services.user_service import UserService
+            reset_count = await UserService.check_and_reset_expired_leaves(session)
+            if reset_count > 0:
+                logger.info(f"Reset {reset_count} expired leave(s) back to not on leave (1-day age rule).")
+        except Exception as e:
+            logger.error(f"Error resetting expired leaves: {e}")
+
         try:
             from app.services.task_service import TaskService
             spawned = await TaskService.spawn_due_recurring_tasks(session)

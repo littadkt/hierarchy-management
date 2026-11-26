@@ -57,8 +57,9 @@ app.dependency_overrides[get_db] = override_get_db
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def setup_db():
     from sqlalchemy import text
+    from app.db.init_db import init_models
+    await init_models()
     async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
         for tbl in [
             "task_attachments", "task_comments", "task_activities",
             "checklist_items", "subtasks", "tasks",
@@ -66,7 +67,7 @@ async def setup_db():
             "purchase_request_histories", "purchase_requests",
             "wholesale_orders", "wholesale_products", "wholesale_customers",
             "warranty_jobs", "warranty_staff", "warranty_models", "warranty_brands", "warranty_service_types",
-            "notifications", "time_schedules",
+            "notifications", "time_schedules", "salary_schedules",
         ]:
             try:
                 await conn.execute(text(f"DELETE FROM {tbl} WHERE TRUE;"))

@@ -5,6 +5,7 @@ import { X, UserPlus, AlertCircle, ShieldCheck, Plus, Clock } from "lucide-react
 import { useAuth } from "@/context/AuthContext";
 import { usersApi, branchesApi, departmentsApi, schedulesApi, getErrorMessage } from "@/lib/api";
 import { Branch, Department, Role, TimeSchedule } from "@/lib/types";
+import { SalaryScheduleSelector } from "./SalaryScheduleSelector";
 
 interface CreateUserModalProps {
   isOpen: boolean;
@@ -65,6 +66,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
   const [newSchedInTime, setNewSchedInTime] = useState("09:00");
   const [newSchedOutTime, setNewSchedOutTime] = useState("18:00");
   const [quickCreatingSchedule, setQuickCreatingSchedule] = useState(false);
+  const [salaryScheduleId, setSalaryScheduleId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -335,6 +337,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
         department: department.trim() || undefined,
         reports_to_id: role === "SUPER_ADMIN" ? undefined : user?.id,
         schedule_id: selectedScheduleId,
+        salary_schedule_id: salaryScheduleId || undefined,
         check_in_time: selectedSched?.check_in_time || checkInTime || undefined,
         check_out_time: selectedSched?.check_out_time || checkOutTime || undefined,
       });
@@ -582,6 +585,16 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
             <p className="text-[10px] text-slate-400">
               10-minute grace buffer applies (max 3 days/month). Late check-in beyond buffer is marked as Half Day Leave.
             </p>
+          </div>
+
+          {/* Salary Schedule Section */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800/60">
+            <SalaryScheduleSelector
+              value={salaryScheduleId}
+              onChange={(id) => setSalaryScheduleId(id)}
+              canManage={canManageOrganizational}
+              showLiveBreakdown={true}
+            />
           </div>
 
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">

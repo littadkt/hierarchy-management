@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { X, UserCheck, AlertCircle, Plus, Clock } from "lucide-react";
 import { usersApi, branchesApi, departmentsApi, schedulesApi, getErrorMessage } from "@/lib/api";
 import { Branch, Department, Role, TimeSchedule, User } from "@/lib/types";
+import { SalaryScheduleSelector } from "./SalaryScheduleSelector";
 
 interface EditUserModalProps {
   user: User | null;
@@ -46,6 +47,7 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
   const [newSchedInTime, setNewSchedInTime] = useState("09:00");
   const [newSchedOutTime, setNewSchedOutTime] = useState("18:00");
   const [quickCreatingSchedule, setQuickCreatingSchedule] = useState(false);
+  const [salaryScheduleId, setSalaryScheduleId] = useState<string | null>(null);
 
   const [isActive, setIsActive] = useState<boolean>(true);
   const [canPlaceOrders, setCanPlaceOrders] = useState<boolean>(false);
@@ -67,6 +69,7 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
     setBranch(user.branch || "");
     setDepartment(user.department || "");
     setSelectedScheduleId(user.schedule_id || "");
+    setSalaryScheduleId(user.salary_schedule_id || null);
     setCheckInTime(user.check_in_time || "");
     setCheckOutTime(user.check_out_time || "");
     setIsActive(user.is_active);
@@ -356,6 +359,10 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
         payload.can_place_wholesale_orders = canPlaceOrders;
       }
 
+      if (canManageOrganizational) {
+        payload.salary_schedule_id = salaryScheduleId || null;
+      }
+
       await usersApi.update(user.id, payload);
       onUserUpdated();
       onClose();
@@ -625,6 +632,16 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
               </p>
             </div>
           )}
+
+          {/* Salary Schedule Section */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800/60">
+            <SalaryScheduleSelector
+              value={salaryScheduleId}
+              onChange={(id) => setSalaryScheduleId(id)}
+              canManage={canManageOrganizational}
+              showLiveBreakdown={true}
+            />
+          </div>
 
           <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button

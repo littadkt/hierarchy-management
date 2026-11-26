@@ -163,6 +163,39 @@ async def init_models() -> None:
             """)
         )
         await conn.execute(
+            text("""
+            CREATE TABLE IF NOT EXISTS salary_schedules (
+                id UUID PRIMARY KEY,
+                name VARCHAR(100) UNIQUE NOT NULL,
+                monthly_basic_salary FLOAT NOT NULL DEFAULT 10000.0,
+                monthly_working_days FLOAT NOT NULL DEFAULT 26.0,
+                daily_working_hours FLOAT NOT NULL DEFAULT 9.0,
+                overtime_rate_multiplier FLOAT NOT NULL DEFAULT 1.25,
+                description VARCHAR(255),
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            """)
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_salary_schedules_name ON salary_schedules (name);")
+        )
+        await conn.execute(
+            text("ALTER TABLE users ADD COLUMN IF NOT EXISTS salary_schedule_id UUID REFERENCES salary_schedules(id) ON DELETE SET NULL;")
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_users_salary_schedule_id ON users (salary_schedule_id);")
+        )
+        await conn.execute(
+            text("""
+            INSERT INTO salary_schedules (id, name, monthly_basic_salary, monthly_working_days, daily_working_hours, overtime_rate_multiplier, description, is_active, created_at, updated_at)
+            VALUES
+                ('b0000000-0000-0000-0000-000000000001', 'General Full-Time (10K / 26d / 9h / 1.25x)', 10000.0, 26.0, 9.0, 1.25, 'Standard monthly salary schedule: 10,000 basic, 26 days, 9 hrs/day, 1.25x overtime rate', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT (name) DO NOTHING;
+            """)
+        )
+        await conn.execute(
             text("ALTER TABLE users ADD COLUMN IF NOT EXISTS today_first_login_at TIMESTAMP WITH TIME ZONE;")
         )
         await conn.execute(

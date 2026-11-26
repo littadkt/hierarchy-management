@@ -59,6 +59,80 @@ export interface BufferStatus {
   month_name: string;
 }
 
+export interface SalarySchedule {
+  id: string;
+  name: string;
+  monthly_basic_salary: number;
+  monthly_working_days: number;
+  daily_working_hours: number;
+  overtime_rate_multiplier: number;
+  description?: string | null;
+  is_active: boolean;
+  per_day_salary: number;
+  per_hour_salary: number;
+  overtime_hourly_salary: number;
+  assigned_users_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SalaryScheduleCreate {
+  name: string;
+  monthly_basic_salary: number;
+  monthly_working_days: number;
+  daily_working_hours: number;
+  overtime_rate_multiplier: number;
+  description?: string | null;
+  is_active?: boolean;
+}
+
+export interface SalaryScheduleUpdate {
+  name?: string;
+  monthly_basic_salary?: number;
+  monthly_working_days?: number;
+  daily_working_hours?: number;
+  overtime_rate_multiplier?: number;
+  description?: string | null;
+  is_active?: boolean;
+}
+
+export interface SalaryCalculation {
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: string;
+  branch?: string | null;
+  department?: string | null;
+  salary_schedule_id?: string | null;
+  salary_schedule_name?: string | null;
+  month: string;
+  has_salary_schedule: boolean;
+
+  // Rate parameters
+  monthly_basic_salary: number;
+  monthly_working_days: number;
+  daily_working_hours: number;
+  overtime_rate_multiplier: number;
+  per_day_salary: number;
+  per_hour_salary: number;
+  overtime_hourly_salary: number;
+
+  // Monthly attendance summary
+  present_days: number;
+  half_days: number;
+  leave_days: number;
+  effective_working_days: number;
+  total_hours_worked: number;
+  total_overtime_hours: number;
+
+  // Monetary calculations
+  half_day_deduction: number;
+  leave_deduction: number;
+  earned_basic_salary: number;
+  overtime_pay: number;
+  net_salary: number;
+}
+
 export interface UserBrief {
   id: string;
   email: string;
@@ -67,9 +141,11 @@ export interface UserBrief {
   branch?: string | null;
   department?: string | null;
   schedule_id?: string | null;
+  salary_schedule_id?: string | null;
   check_in_time?: string | null;
   check_out_time?: string | null;
   schedule_name?: string | null;
+  salary_schedule_name?: string | null;
   reports_to_id?: string | null;
   is_purchase_manager?: boolean;
   can_place_wholesale_orders?: boolean;
@@ -96,9 +172,11 @@ export interface User {
   branch?: string | null;
   department?: string | null;
   schedule_id?: string | null;
+  salary_schedule_id?: string | null;
   check_in_time?: string | null;
   check_out_time?: string | null;
   schedule_name?: string | null;
+  salary_schedule_name?: string | null;
   is_purchase_manager?: boolean;
   can_place_wholesale_orders?: boolean;
   reports_to_id?: string | null;

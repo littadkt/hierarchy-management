@@ -16,6 +16,7 @@ from app.core.permissions import (
 from app.core.security import get_password_hash
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.schedule import TimeSchedule
+from app.models.salary_schedule import SalarySchedule
 from app.models.task import Task, TaskStatus
 from app.models.user import Role, User, UserLoginRecord
 from app.schemas.user import UserCreate, UserLeaveUpdate, UserTaskStats, UserUpdate, UserWithStats
@@ -31,16 +32,35 @@ class UserService:
                 selectinload(User.manager),
                 selectinload(User.creator),
                 selectinload(User.schedule),
+                selectinload(User.salary_schedule),
             )
         )
         result = await session.execute(stmt)
-        return result.scalar_one_or_none()
+        user = result.scalar_one_or_none()
+        if user and user.is_on_leave:
+            local_now = datetime.now().astimezone()
+            today_str = local_now.strftime("%Y-%m-%d")
+            if user.leave_date and user.leave_date < today_str:
+                user.is_on_leave = False
+                user.leave_date = None
+                user.leave_reason = None
+                await session.commit()
+        return user
 
     @staticmethod
     async def get_by_email(session: AsyncSession, email: str) -> Optional[User]:
         stmt = select(User).where(User.email == email)
         result = await session.execute(stmt)
-        return result.scalar_one_or_none()
+        user = result.scalar_one_or_none()
+        if user and user.is_on_leave:
+            local_now = datetime.now().astimezone()
+            today_str = local_now.strftime("%Y-%m-%d")
+            if user.leave_date and user.leave_date < today_str:
+                user.is_on_leave = False
+                user.leave_date = None
+                user.leave_reason = None
+                await session.commit()
+        return user
 
     @staticmethod
     def get_effective_today_first_login(u: User) -> Optional[datetime]:
@@ -178,6 +198,11 @@ class UserService:
                 if not check_out_time:
                     check_out_time = selected_schedule.check_out_time
 
+        salary_schedule_id = user_in.salary_schedule_id
+        selected_salary_schedule = None
+        if salary_schedule_id:
+            selected_salary_schedule = await session.get(SalarySchedule, salary_schedule_id)
+
         user = User(
             email=user_in.email,
             full_name=user_in.full_name,
@@ -189,6 +214,8 @@ class UserService:
             department=department,
             schedule_id=selected_schedule.id if selected_schedule else schedule_id,
             schedule=selected_schedule,
+            salary_schedule_id=selected_salary_schedule.id if selected_salary_schedule else salary_schedule_id,
+            salary_schedule=selected_salary_schedule,
             check_in_time=check_in_time,
             check_out_time=check_out_time,
             reports_to_id=reports_to_id,
@@ -268,6 +295,20 @@ class UserService:
                     target.check_in_time = None
                 if "check_out_time" not in user_in.model_fields_set:
                     target.check_out_time = None
+
+        if "salary_schedule_id" in user_in.model_fields_set and operator.role in [Role.SUPER_ADMIN, Role.ADMIN]:
+            if user_in.salary_schedule_id is not None:
+                new_salary_sched = await session.get(SalarySchedule, user_in.salary_schedule_id)
+                if not new_salary_sched:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Selected salary schedule does not exist.",
+                    )
+                target.salary_schedule = new_salary_sched
+                target.salary_schedule_id = new_salary_sched.id
+            else:
+                target.salary_schedule = None
+                target.salary_schedule_id = None
 
         if "check_in_time" in user_in.model_fields_set and user_in.check_in_time is not None:
             target.check_in_time = user_in.check_in_time.strip() if user_in.check_in_time.strip() else None
@@ -361,6 +402,54 @@ class UserService:
 
             return len(tasks_to_delete)
         except Exception:
+            return 0
+
+    @staticmethod
+    async def check_and_reset_expired_leaves(session: AsyncSession) -> int:
+        """
+        Enforce the 1-day leave age rule:
+        When a user is marked on leave, the leave age is strictly one day (the marked leave_date).
+        Once that day has passed, automatically reset the user to not on leave (is_on_leave = False).
+        """
+        try:
+            local_now = datetime.now().astimezone()
+            today_str = local_now.strftime("%Y-%m-%d")
+
+            stmt = select(User).where(User.is_on_leave == True)
+            res = await session.execute(stmt)
+            users = res.scalars().all()
+            reset_count = 0
+            for u in users:
+                is_expired = False
+                if u.leave_date and u.leave_date < today_str:
+                    is_expired = True
+                elif not u.leave_date:
+                    updated_date_str = u.updated_at.astimezone(local_now.tzinfo).strftime("%Y-%m-%d") if u.updated_at else today_str
+                    if updated_date_str < today_str:
+                        is_expired = True
+
+                if is_expired:
+                    u.is_on_leave = False
+                    u.leave_date = None
+                    u.leave_reason = None
+                    reset_count += 1
+                    await broadcaster.broadcast("USER_LEAVE_UPDATED", {
+                        "user_id": str(u.id),
+                        "is_on_leave": False,
+                        "leave_date": None,
+                        "leave_reason": None,
+                    })
+
+            if reset_count > 0:
+                await session.commit()
+                try:
+                    from app.services.task_service import TaskService
+                    await TaskService.spawn_due_recurring_tasks(session)
+                except Exception:
+                    pass
+
+            return reset_count
+        except Exception as e:
             return 0
 
     @staticmethod
@@ -663,6 +752,7 @@ class UserService:
                 selectinload(User.manager),
                 selectinload(User.creator),
                 selectinload(User.schedule),
+                selectinload(User.salary_schedule),
             )
             .order_by(User.role, User.full_name)
         )
@@ -764,6 +854,7 @@ class UserService:
                     selectinload(User.manager),
                     selectinload(User.creator),
                     selectinload(User.schedule),
+                    selectinload(User.salary_schedule),
                 )
                 .order_by(User.role, User.full_name)
             )
@@ -778,6 +869,7 @@ class UserService:
                     selectinload(User.manager),
                     selectinload(User.creator),
                     selectinload(User.schedule),
+                    selectinload(User.salary_schedule),
                 )
                 .order_by(User.role, User.full_name)
             )
@@ -830,6 +922,7 @@ class UserService:
                     selectinload(User.manager),
                     selectinload(User.creator),
                     selectinload(User.schedule),
+                    selectinload(User.salary_schedule),
                 )
                 .order_by(User.role, User.full_name)
             )
@@ -857,6 +950,7 @@ class UserService:
                     selectinload(User.manager),
                     selectinload(User.creator),
                     selectinload(User.schedule),
+                    selectinload(User.salary_schedule),
                 )
                 .order_by(User.role, User.full_name)
             )
@@ -864,7 +958,12 @@ class UserService:
             stmt = (
                 select(User)
                 .where(User.id == current_user.id)
-                .options(selectinload(User.manager), selectinload(User.creator))
+                .options(
+                    selectinload(User.manager),
+                    selectinload(User.creator),
+                    selectinload(User.schedule),
+                    selectinload(User.salary_schedule),
+                )
             )
 
         users_result = await session.execute(stmt)

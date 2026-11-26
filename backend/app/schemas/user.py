@@ -13,10 +13,11 @@ class UserBase(BaseModel):
     branch: Optional[str] = None
     department: Optional[str] = None
     schedule_id: Optional[uuid.UUID] = None
+    salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = Field(None, description="HH:MM (e.g. 09:00)")
     check_out_time: Optional[str] = Field(None, description="HH:MM (e.g. 18:00)")
 
-    @field_validator("schedule_id", mode="before")
+    @field_validator("schedule_id", "salary_schedule_id", mode="before")
     @classmethod
     def empty_str_to_none_schedule(cls, v):
         if v == "" or v is None:
@@ -56,6 +57,7 @@ class UserUpdate(BaseModel):
     branch: Optional[str] = None
     department: Optional[str] = None
     schedule_id: Optional[uuid.UUID] = None
+    salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = Field(None, description="HH:MM (e.g. 09:00)")
     check_out_time: Optional[str] = Field(None, description="HH:MM (e.g. 18:00)")
     is_on_leave: Optional[bool] = None
@@ -64,7 +66,7 @@ class UserUpdate(BaseModel):
     active_session_id: Optional[str] = None
     permissions: Optional[dict] = None
 
-    @field_validator("schedule_id", mode="before")
+    @field_validator("schedule_id", "salary_schedule_id", mode="before")
     @classmethod
     def empty_str_to_none_schedule(cls, v):
         if v == "" or v is None:
@@ -108,9 +110,11 @@ class UserBrief(BaseModel):
     branch: Optional[str] = None
     department: Optional[str] = None
     schedule_id: Optional[uuid.UUID] = None
+    salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = None
     check_out_time: Optional[str] = None
     schedule_name: Optional[str] = None
+    salary_schedule_name: Optional[str] = None
     reports_to_id: Optional[uuid.UUID] = None
     last_login_at: Optional[datetime] = None
     today_first_login_at: Optional[datetime] = None
@@ -131,9 +135,11 @@ class UserOut(UserBase):
     branch: Optional[str] = None
     department: Optional[str] = None
     schedule_id: Optional[uuid.UUID] = None
+    salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = None
     check_out_time: Optional[str] = None
     schedule_name: Optional[str] = None
+    salary_schedule_name: Optional[str] = None
     reports_to_id: Optional[uuid.UUID] = None
     created_by_id: Optional[uuid.UUID] = None
     created_at: datetime

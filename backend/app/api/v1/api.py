@@ -19,6 +19,8 @@ from app.api.v1.endpoints import (
     warranty,
     permissions,
     schedules,
+    salary,
+    salary_schedules,
     notifications,
 )
 
@@ -48,6 +50,12 @@ api_router.include_router(
 )
 api_router.include_router(
     schedules.router, prefix="/schedules", tags=["Time Schedules & Shifts"]
+)
+api_router.include_router(
+    salary_schedules.router, prefix="/salary-schedules", tags=["Salary Schedules"]
+)
+api_router.include_router(
+    salary.router, prefix="/salary", tags=["Salary & Compensation"]
 )
 api_router.include_router(
     notifications.router, prefix="/notifications", tags=["Notifications"]

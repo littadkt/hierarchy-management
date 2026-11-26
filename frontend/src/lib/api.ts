@@ -44,6 +44,10 @@ import {
   UserPermissions,
   WindowDefinition,
   TimeSchedule,
+  SalarySchedule,
+  SalaryScheduleCreate,
+  SalaryScheduleUpdate,
+  SalaryCalculation,
   BufferStatus,
   AppNotification,
   NotificationListResponse,
@@ -138,16 +142,16 @@ api.interceptors.response.use(
 );
 
 // Helper for extracting clean error message
-export const getErrorMessage = (error: unknown): string => {
+export const getErrorMessage = (error: unknown, fallback?: string): string => {
   if (axios.isAxiosError(error)) {
     const detail = error.response?.data?.detail;
     if (typeof detail === "string") return detail;
     if (Array.isArray(detail)) {
       return detail.map((d: { msg?: string }) => d.msg || JSON.stringify(d)).join(", ");
     }
-    return error.response?.data?.message || error.message || "An error occurred";
+    return error.response?.data?.message || error.message || fallback || "An error occurred";
   }
-  return (error as Error)?.message || "An unexpected error occurred";
+  return (error as Error)?.message || fallback || "An unexpected error occurred";
 };
 
 // API Services
@@ -199,6 +203,7 @@ export const usersApi = {
     department?: string | null;
     reports_to_id?: string | null;
     schedule_id?: string | null;
+    salary_schedule_id?: string | null;
     check_in_time?: string | null;
     check_out_time?: string | null;
   }): Promise<User> => {
@@ -217,6 +222,7 @@ export const usersApi = {
       department?: string | null;
       reports_to_id?: string | null;
       schedule_id?: string | null;
+      salary_schedule_id?: string | null;
       check_in_time?: string | null;
       check_out_time?: string | null;
       can_place_wholesale_orders?: boolean;
@@ -1165,6 +1171,55 @@ export const schedulesApi = {
   },
   delete: async (id: string): Promise<void> => {
     await api.delete(`/schedules/${id}`);
+  },
+};
+
+export const salarySchedulesApi = {
+  list: async (): Promise<SalarySchedule[]> => {
+    const response = await api.get("/salary-schedules");
+    return response.data;
+  },
+  getById: async (id: string): Promise<SalarySchedule> => {
+    const response = await api.get(`/salary-schedules/${id}`);
+    return response.data;
+  },
+  create: async (data: SalaryScheduleCreate): Promise<SalarySchedule> => {
+    const response = await api.post("/salary-schedules", data);
+    return response.data;
+  },
+  update: async (id: string, data: SalaryScheduleUpdate): Promise<SalarySchedule> => {
+    const response = await api.put(`/salary-schedules/${id}`, data);
+    return response.data;
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/salary-schedules/${id}`);
+  },
+};
+
+export const salaryApi = {
+  getMySalary: async (month?: string): Promise<SalaryCalculation> => {
+    const response = await api.get("/salary/my-salary", {
+      params: month ? { month } : undefined,
+    });
+    return response.data;
+  },
+  getUserSalary: async (userId: string, month?: string): Promise<SalaryCalculation> => {
+    const response = await api.get(`/salary/users/${userId}`, {
+      params: month ? { month } : undefined,
+    });
+    return response.data;
+  },
+  getOverview: async (month?: string): Promise<SalaryCalculation[]> => {
+    const response = await api.get("/salary/overview", {
+      params: month ? { month } : undefined,
+    });
+    return response.data;
+  },
+  assignUserSchedule: async (userId: string, salaryScheduleId?: string | null): Promise<UserBrief> => {
+    const response = await api.put(`/salary/users/${userId}/schedule`, {
+      salary_schedule_id: salaryScheduleId || null,
+    });
+    return response.data;
   },
 };
 

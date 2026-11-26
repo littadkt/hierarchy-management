@@ -36,6 +36,7 @@ ACCESSIBLE_WINDOWS = [
     {"id": "attendance", "name": "Attendance & Check-in", "parent_id": "hr_org", "level": 1, "sidebar_href": "/attendance"},
     {"id": "users", "name": "Team & Users", "parent_id": "hr_org", "level": 1, "sidebar_href": "/users"},
     {"id": "hierarchy", "name": "Org Hierarchy", "parent_id": "hr_org", "level": 1, "sidebar_href": "/hierarchy"},
+    {"id": "salary", "name": "Salary & Compensation", "parent_id": "hr_org", "level": 1, "sidebar_href": "/salary"},
 
     # 4. Administration & System
     {"id": "admin_system", "name": "Administration & System", "level": 0, "is_group": True},
@@ -103,7 +104,7 @@ def get_default_permissions_for_role(role: Role) -> Dict[str, Dict[str, bool]]:
             result[wid] = {"add": False, "display": True, "edit": True, "delete": False}
         elif wid in ["warranty", "warranty_jobs"]:
             result[wid] = {"add": True, "display": True, "edit": False, "delete": False}
-        elif wid in ["attendance"]:
+        elif wid in ["attendance", "salary"]:
             result[wid] = {"add": True, "display": True, "edit": False, "delete": False}
         elif wid in ["inventory", "purchases", "dashboard", "operations", "inventory_services", "hr_org", "admin_system"]:
             result[wid] = {"add": False, "display": True, "edit": False, "delete": False}

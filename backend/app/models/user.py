@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.models.task_comment import TaskComment
     from app.models.checklist import ChecklistItem
     from app.models.schedule import TimeSchedule
+    from app.models.salary_schedule import SalarySchedule
     from app.models.notification import Notification
 
 
@@ -73,6 +74,14 @@ class User(Base):
     )
     check_out_time: Mapped[Optional[str]] = mapped_column(
         String(8), nullable=True, comment="HH:MM (e.g. 18:00)"
+    )
+
+    # Salary Schedule
+    salary_schedule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("salary_schedules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     # Reporting / Lineage Hierarchy
@@ -154,6 +163,20 @@ class User(Base):
         insp = inspect(self)
         if "schedule" in insp.dict and insp.dict["schedule"] is not None:
             return insp.dict["schedule"].name
+        return None
+
+    # Salary schedule relationship
+    salary_schedule: Mapped[Optional["SalarySchedule"]] = relationship(
+        "SalarySchedule",
+        foreign_keys=[salary_schedule_id],
+        lazy="selectin",
+    )
+
+    @property
+    def salary_schedule_name(self) -> Optional[str]:
+        insp = inspect(self)
+        if "salary_schedule" in insp.dict and insp.dict["salary_schedule"] is not None:
+            return insp.dict["salary_schedule"].name
         return None
 
     # Self-referential relationships

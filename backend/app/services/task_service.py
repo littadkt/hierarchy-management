@@ -130,12 +130,13 @@ class TaskService:
 
         target_date_str = target_date.strftime("%Y-%m-%d")
         today_local = datetime.now().astimezone().date()
+        today_str = today_local.strftime("%Y-%m-%d")
 
         # 1. Check Attendance records if provided
         if leave_records and (user.id, target_date_str) in leave_records:
             return True
 
-        # 2. Check user.is_on_leave flag
+        # 2. Check user.is_on_leave flag (with strict 1-day leave age rule)
         if user.is_on_leave:
             if user.leave_date:
                 clean_ld = user.leave_date.strip()
@@ -147,7 +148,10 @@ class TaskService:
                         return True
                 except Exception:
                     pass
-                if target_date == today_local:
+                # If marked leave_date has already passed, the 1-day age has expired
+                if clean_ld < today_str:
+                    return False
+                if target_date == today_local and clean_ld == today_str:
                     return True
             else:
                 if target_date == today_local:

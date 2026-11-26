@@ -19,6 +19,7 @@ import {
   Database,
   Building2,
   Layers,
+  Banknote,
   ChevronLeft,
   ChevronRight,
   X,
@@ -43,6 +44,7 @@ export const Sidebar: React.FC = () => {
   const navItems = [
     { label: "Dashboard", href: "/", icon: LayoutDashboard, windowKey: "dashboard" },
     { label: "Attendance", href: "/attendance", icon: CalendarCheck2, windowKey: "attendance" },
+    { label: "Salary & Pay", href: "/salary", icon: Banknote, windowKey: "salary" },
     { label: "Tasks", href: "/tasks", icon: CheckSquare, windowKey: "tasks" },
     { label: "My Checklist", href: "/checklist", icon: ListTodo, windowKey: "checklist" },
     ...(user.role !== "STAFF"
