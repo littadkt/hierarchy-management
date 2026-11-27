@@ -167,6 +167,18 @@ class UserService:
             can_place_wholesale_orders = False
 
         # Branch and department inheritance / assignment:
+        if (
+            creator.role != Role.SUPER_ADMIN
+            and creator.branch
+            and creator.branch.strip()
+            and user_in.branch
+            and user_in.branch.strip()
+            and user_in.branch.strip().lower() != creator.branch.strip().lower()
+        ):
+            raise HierarchyPermissionError(
+                f"You can only create users within your own branch ('{creator.branch}')."
+            )
+
         branch = (
             user_in.branch.strip()
             if user_in.branch and user_in.branch.strip()
@@ -674,11 +686,15 @@ class UserService:
             return sorted(all_active, key=lambda u: (u.role.level, u.full_name))
 
         if current_user.role == Role.ADMIN:
+            admin_branch = (current_user.branch or "").strip().lower()
             allowed = [
                 u
                 for u in all_active
-                if u.role in [Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF]
-                or u.id == current_user.id
+                if u.id == current_user.id
+                or (
+                    u.role in [Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF]
+                    and (not admin_branch or (u.branch or "").strip().lower() == admin_branch)
+                )
             ]
             return sorted(allowed, key=lambda u: (u.role.level, u.full_name))
 
@@ -693,7 +709,7 @@ class UserService:
                     if u.reports_to_id == current_user.id:
                         tl_ids.add(u.id)
                     elif ic_dept and (u.department or "").strip().lower() == ic_dept:
-                        if not ic_branch or not u.branch or (u.branch or "").strip().lower() == ic_branch:
+                        if not ic_branch or (u.branch or "").strip().lower() == ic_branch:
                             tl_ids.add(u.id)
 
             allowed = []
@@ -707,7 +723,7 @@ class UserService:
                     is_direct = (u.reports_to_id == current_user.id)
                     is_under_tl = (u.reports_to_id in tl_ids)
                     dept_match = (u_dept == ic_dept) if (ic_dept and u_dept) else (not ic_dept)
-                    branch_match = (u_branch == ic_branch) if (ic_branch and u_branch) else True
+                    branch_match = (u_branch == ic_branch) if ic_branch else True
                     if is_direct or is_under_tl or (dept_match and branch_match):
                         allowed.append(u)
             return sorted(allowed, key=lambda u: (u.role.level, u.full_name))
@@ -725,7 +741,7 @@ class UserService:
                     u_branch = (u.branch or "").strip().lower()
                     is_direct = (u.reports_to_id == current_user.id)
                     dept_match = (u_dept == tl_dept) if (tl_dept and u_dept) else (not tl_dept)
-                    branch_match = (u_branch == tl_branch) if (tl_branch and u_branch) else True
+                    branch_match = (u_branch == tl_branch) if tl_branch else True
                     if is_direct or (dept_match and branch_match):
                         allowed.append(u)
             return sorted(allowed, key=lambda u: (u.role.level, u.full_name))
@@ -734,18 +750,11 @@ class UserService:
         return [current_user]
 
     @staticmethod
-    async def get_manageable_users(
-        session: AsyncSession,
+    def _build_scoped_users_stmt(
         current_user: User,
-    ) -> List[User]:
-        """
-        Returns accessible users for user management (Users page):
-        - Super Admin: All users (active and inactive)
-        - Admin: All users except Super Admin (plus self)
-        - In-Charge: Team Leaders, Staff under department, and self
-        - Team Leader: Staff under their department, and self
-        - Staff: Self
-        """
+        admin_roles: List[Role],
+    ):
+        """Build a branch- and hierarchy-scoped User query for the given operator."""
         stmt = (
             select(User)
             .options(
@@ -757,13 +766,14 @@ class UserService:
             .order_by(User.role, User.full_name)
         )
         if current_user.role == Role.SUPER_ADMIN:
-            res = await session.execute(stmt)
-            return list(res.scalars().all())
+            return stmt
 
         if current_user.role == Role.ADMIN:
-            stmt = stmt.where((User.role != Role.SUPER_ADMIN) | (User.id == current_user.id))
-            res = await session.execute(stmt)
-            return list(res.scalars().all())
+            admin_branch = (current_user.branch or "").strip()
+            admin_cond = User.role.in_(admin_roles)
+            if admin_branch:
+                admin_cond = admin_cond & (func.lower(func.trim(User.branch)) == admin_branch.lower())
+            return stmt.where(admin_cond | (User.id == current_user.id))
 
         if current_user.role == Role.IN_CHARGE:
             ic_dept = (current_user.department or (current_user.manager.department if current_user.manager else "") or "").strip()
@@ -775,8 +785,7 @@ class UserService:
                 if ic_branch:
                     tl_conds.append(
                         dept_or_direct & (
-                            (User.branch == None)
-                            | (func.lower(func.trim(User.branch)) == ic_branch.lower())
+                            (func.lower(func.trim(User.branch)) == ic_branch.lower())
                             | (User.reports_to_id == current_user.id)
                         )
                     )
@@ -789,10 +798,7 @@ class UserService:
 
             dept_branch_match = (
                 (func.lower(func.trim(User.department)) == ic_dept.lower())
-                & (
-                    (User.branch == None)
-                    | (func.lower(func.trim(User.branch)) == ic_branch.lower())
-                )
+                & (func.lower(func.trim(User.branch)) == ic_branch.lower())
             ) if ic_dept and ic_branch else (
                 (func.lower(func.trim(User.department)) == ic_dept.lower()) if ic_dept else False
             )
@@ -805,10 +811,7 @@ class UserService:
                     dept_branch_match,
                 ),
             ]
-            sub_filter = and_(*scoped_conds)
-            stmt = stmt.where(sub_filter | (User.id == current_user.id))
-            res = await session.execute(stmt)
-            return list(res.scalars().all())
+            return stmt.where(and_(*scoped_conds) | (User.id == current_user.id))
 
         if current_user.role == Role.TEAM_LEADER:
             tl_dept = (current_user.department or (current_user.manager.department if current_user.manager else "") or "").strip()
@@ -821,17 +824,32 @@ class UserService:
                 )
                 if tl_branch:
                     staff_filter = staff_filter & (
-                        (User.branch == None)
-                        | (func.lower(func.trim(User.branch)) == tl_branch.lower())
+                        (func.lower(func.trim(User.branch)) == tl_branch.lower())
                         | (User.reports_to_id == current_user.id)
                     )
             else:
                 staff_filter = staff_filter & (User.reports_to_id == current_user.id)
-            stmt = stmt.where(staff_filter | (User.id == current_user.id))
-            res = await session.execute(stmt)
-            return list(res.scalars().all())
+            return stmt.where(staff_filter | (User.id == current_user.id))
 
-        stmt = stmt.where(User.id == current_user.id)
+        return stmt.where(User.id == current_user.id)
+
+    @staticmethod
+    async def get_manageable_users(
+        session: AsyncSession,
+        current_user: User,
+    ) -> List[User]:
+        """
+        Returns accessible users for user management (Users page):
+        - Super Admin: All users (active and inactive)
+        - Admin: All users in their branch except Super Admin (plus self)
+        - In-Charge: Team Leaders, Staff under department/branch, and self
+        - Team Leader: Staff under their department/branch, and self
+        - Staff: Self
+        """
+        stmt = UserService._build_scoped_users_stmt(
+            current_user,
+            admin_roles=[Role.ADMIN, Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF],
+        )
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
@@ -843,128 +861,13 @@ class UserService:
         """
         Returns users with their task details and aggregated status counts.
         - Super Admin: "View all admins, in-charge team leaders and staff with their task details"
-        - Admin / In-charge / Team Leader: Subordinates in hierarchy scope plus self
+        - Admin / In-charge / Team Leader: Subordinates in branch/hierarchy scope plus self
         - Staff: Self only
         """
-        # Determine accessible users
-        if current_user.role == Role.SUPER_ADMIN:
-            stmt = (
-                select(User)
-                .options(
-                    selectinload(User.manager),
-                    selectinload(User.creator),
-                    selectinload(User.schedule),
-                    selectinload(User.salary_schedule),
-                )
-                .order_by(User.role, User.full_name)
-            )
-        elif current_user.role == Role.ADMIN:
-            stmt = (
-                select(User)
-                .where(
-                    (User.role.in_([Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF]))
-                    | (User.id == current_user.id)
-                )
-                .options(
-                    selectinload(User.manager),
-                    selectinload(User.creator),
-                    selectinload(User.schedule),
-                    selectinload(User.salary_schedule),
-                )
-                .order_by(User.role, User.full_name)
-            )
-        elif current_user.role == Role.IN_CHARGE:
-            ic_dept = (current_user.department or (current_user.manager.department if current_user.manager else "") or "").strip()
-            ic_branch = (current_user.branch or (current_user.manager.branch if current_user.manager else "") or "").strip()
-
-            # In-Charge provision: can see Team Leaders under them AND the staff level users under those Team Leaders
-            tl_conds = [User.role == Role.TEAM_LEADER]
-            if ic_dept:
-                dept_or_direct = (func.lower(func.trim(User.department)) == ic_dept.lower()) | (User.reports_to_id == current_user.id)
-                if ic_branch:
-                    tl_conds.append(
-                        dept_or_direct & (
-                            (User.branch == None)
-                            | (func.lower(func.trim(User.branch)) == ic_branch.lower())
-                            | (User.reports_to_id == current_user.id)
-                        )
-                    )
-                else:
-                    tl_conds.append(dept_or_direct)
-            else:
-                tl_conds.append(User.reports_to_id == current_user.id)
-
-            tl_subquery = select(User.id).where(and_(*tl_conds))
-
-            dept_branch_match = (
-                (func.lower(func.trim(User.department)) == ic_dept.lower())
-                & (
-                    (User.branch == None)
-                    | (func.lower(func.trim(User.branch)) == ic_branch.lower())
-                )
-            ) if ic_dept and ic_branch else (
-                (func.lower(func.trim(User.department)) == ic_dept.lower()) if ic_dept else False
-            )
-
-            scoped_conds = [
-                User.role.in_([Role.TEAM_LEADER, Role.STAFF]),
-                or_(
-                    User.reports_to_id == current_user.id,
-                    User.reports_to_id.in_(tl_subquery),
-                    dept_branch_match,
-                ),
-            ]
-            sub_filter = and_(*scoped_conds)
-            stmt = (
-                select(User)
-                .where(sub_filter | (User.id == current_user.id))
-                .options(
-                    selectinload(User.manager),
-                    selectinload(User.creator),
-                    selectinload(User.schedule),
-                    selectinload(User.salary_schedule),
-                )
-                .order_by(User.role, User.full_name)
-            )
-        elif current_user.role == Role.TEAM_LEADER:
-            tl_dept = (current_user.department or (current_user.manager.department if current_user.manager else "") or "").strip()
-            tl_branch = (current_user.branch or (current_user.manager.branch if current_user.manager else "") or "").strip()
-            staff_filter = (User.role == Role.STAFF)
-            if tl_dept:
-                staff_filter = staff_filter & (
-                    (func.lower(func.trim(User.department)) == tl_dept.lower())
-                    | (User.reports_to_id == current_user.id)
-                )
-                if tl_branch:
-                    staff_filter = staff_filter & (
-                        (User.branch == None)
-                        | (func.lower(func.trim(User.branch)) == tl_branch.lower())
-                        | (User.reports_to_id == current_user.id)
-                    )
-            else:
-                staff_filter = staff_filter & (User.reports_to_id == current_user.id)
-            stmt = (
-                select(User)
-                .where(staff_filter | (User.id == current_user.id))
-                .options(
-                    selectinload(User.manager),
-                    selectinload(User.creator),
-                    selectinload(User.schedule),
-                    selectinload(User.salary_schedule),
-                )
-                .order_by(User.role, User.full_name)
-            )
-        else:
-            stmt = (
-                select(User)
-                .where(User.id == current_user.id)
-                .options(
-                    selectinload(User.manager),
-                    selectinload(User.creator),
-                    selectinload(User.schedule),
-                    selectinload(User.salary_schedule),
-                )
-            )
+        stmt = UserService._build_scoped_users_stmt(
+            current_user,
+            admin_roles=[Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF],
+        )
 
         users_result = await session.execute(stmt)
         users = users_result.scalars().all()

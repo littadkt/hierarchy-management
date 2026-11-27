@@ -167,7 +167,9 @@ class PermissionService:
             raise HierarchyPermissionError("Admins cannot modify permissions for Super Admins.")
 
         if operator.role == Role.ADMIN:
-            if operator.branch and target_user.branch and operator.branch != target_user.branch:
+            op_branch = (operator.branch or "").strip()
+            target_branch = (target_user.branch or "").strip()
+            if op_branch and target_branch.lower() != op_branch.lower():
                 raise HierarchyPermissionError(
                     f"Admins can only manage permissions for users in their branch ('{operator.branch}')."
                 )
@@ -224,6 +226,14 @@ class PermissionService:
 
         if target_user.role == Role.SUPER_ADMIN and operator.role != Role.SUPER_ADMIN:
             raise HierarchyPermissionError("Admins cannot reset permissions for Super Admins.")
+
+        if operator.role == Role.ADMIN:
+            op_branch = (operator.branch or "").strip()
+            target_branch = (target_user.branch or "").strip()
+            if op_branch and target_branch.lower() != op_branch.lower():
+                raise HierarchyPermissionError(
+                    f"Admins can only reset permissions for users in their branch ('{operator.branch}')."
+                )
 
         target_user.permissions = {}
         await session.commit()

@@ -439,7 +439,21 @@ class TaskService:
                     Task.assigned_to_id.in_(sub_ids_stmt),
                 )
             )
-        # Admin and Super Admin have broad query access
+        elif current_user.role == Role.ADMIN:
+            admin_branch = (current_user.branch or "").strip()
+            if admin_branch:
+                branch_user_ids_stmt = select(User.id).where(
+                    func.lower(func.trim(User.branch)) == admin_branch.lower()
+                )
+                stmt = stmt.where(
+                    or_(
+                        Task.assigned_to_id == current_user.id,
+                        Task.created_by_id == current_user.id,
+                        Task.approver_id == current_user.id,
+                        Task.assigned_to_id.in_(branch_user_ids_stmt),
+                    )
+                )
+        # Super Admin has broad query access
 
         # Apply user filters
         if status_filter:
@@ -508,7 +522,6 @@ class TaskService:
                 if admin_branch:
                     admin_sub_stmt = admin_sub_stmt.where(
                         or_(
-                            User.branch == None,
                             func.lower(func.trim(User.branch)) == admin_branch.lower(),
                             User.reports_to_id == current_user.id,
                         )
@@ -641,6 +654,15 @@ class TaskService:
             admin_branch = (current_user.branch or "").strip()
             if admin_branch:
                 scope_label = "branch"
+                branch_user_ids_stmt = select(User.id).where(
+                    func.lower(func.trim(User.branch)) == admin_branch.lower()
+                )
+                stmt = stmt.where(
+                    or_(
+                        Task.assigned_to_id == current_user.id,
+                        Task.assigned_to_id.in_(branch_user_ids_stmt),
+                    )
+                )
 
         # Apply specific filters if requested
         target_user = None
@@ -1557,7 +1579,7 @@ class TaskService:
             elif user.role == Role.ADMIN:
                 # Admin oversees In-Charge, Team Leaders, and Staff (within branch if configured)
                 if u.role in [Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF]:
-                    branch_match = (sub_branch == u_branch) if u_branch and sub_branch else True
+                    branch_match = (sub_branch == u_branch) if u_branch else True
                     if branch_match:
                         subordinate_ids.add(u.id)
 

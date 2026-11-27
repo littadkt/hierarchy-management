@@ -250,3 +250,200 @@ async def test_branch_and_department_hierarchy_and_approval_scoping(async_client
     )
     assert cross_dept_task_res.status_code == 403, "Should reject cross-department in-charge approver"
 
+
+@pytest.mark.asyncio
+async def test_branch_user_isolation(async_client: AsyncClient):
+    # 1. Login as Super Admin
+    sa_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "superadmin@example.com", "password": "SuperAdmin@123"},
+    )
+    assert sa_login.status_code == 200, sa_login.text
+    sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
+
+    # 2. Create Admins for Branch A ("Trivandrum") and Branch B ("Thrissur")
+    admin_a_res = await async_client.post(
+        "/api/v1/users/",
+        json={
+            "email": "admin_tvm@example.com",
+            "full_name": "TVM Admin",
+            "password": "Password123!",
+            "role": "ADMIN",
+            "branch": "Trivandrum",
+        },
+        headers=sa_headers,
+    )
+    assert admin_a_res.status_code == 201, admin_a_res.text
+
+    admin_b_res = await async_client.post(
+        "/api/v1/users/",
+        json={
+            "email": "admin_tsr@example.com",
+            "full_name": "TSR Admin",
+            "password": "Password123!",
+            "role": "ADMIN",
+            "branch": "Thrissur",
+        },
+        headers=sa_headers,
+    )
+    assert admin_b_res.status_code == 201, admin_b_res.text
+    admin_b_id = admin_b_res.json()["id"]
+
+    # Login as both Admins
+    admin_a_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "admin_tvm@example.com", "password": "Password123!"},
+    )
+    admin_a_headers = {"Authorization": f"Bearer {admin_a_login.json()['access_token']}"}
+
+    admin_b_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "admin_tsr@example.com", "password": "Password123!"},
+    )
+    admin_b_headers = {"Authorization": f"Bearer {admin_b_login.json()['access_token']}"}
+
+    # 3. Create In-Charge, Team Leader, Staff in each branch (same department "Sales")
+    ic_a = (
+        await async_client.post(
+            "/api/v1/users/",
+            json={
+                "email": "ic_tvm@example.com",
+                "full_name": "TVM InCharge",
+                "password": "Password123!",
+                "role": "IN_CHARGE",
+                "branch": "Trivandrum",
+                "department": "Sales",
+            },
+            headers=admin_a_headers,
+        )
+    ).json()
+
+    ic_b = (
+        await async_client.post(
+            "/api/v1/users/",
+            json={
+                "email": "ic_tsr@example.com",
+                "full_name": "TSR InCharge",
+                "password": "Password123!",
+                "role": "IN_CHARGE",
+                "branch": "Thrissur",
+                "department": "Sales",
+            },
+            headers=admin_b_headers,
+        )
+    ).json()
+
+    ic_a_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "ic_tvm@example.com", "password": "Password123!"},
+    )
+    ic_a_headers = {"Authorization": f"Bearer {ic_a_login.json()['access_token']}"}
+
+    ic_b_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "ic_tsr@example.com", "password": "Password123!"},
+    )
+    ic_b_headers = {"Authorization": f"Bearer {ic_b_login.json()['access_token']}"}
+
+    staff_a = (
+        await async_client.post(
+            "/api/v1/users/",
+            json={
+                "email": "staff_tvm@example.com",
+                "full_name": "TVM Staff",
+                "password": "Password123!",
+                "role": "STAFF",
+                "branch": "Trivandrum",
+                "department": "Sales",
+            },
+            headers=ic_a_headers,
+        )
+    ).json()
+
+    staff_b = (
+        await async_client.post(
+            "/api/v1/users/",
+            json={
+                "email": "staff_tsr@example.com",
+                "full_name": "TSR Staff",
+                "password": "Password123!",
+                "role": "STAFF",
+                "branch": "Thrissur",
+                "department": "Sales",
+            },
+            headers=ic_b_headers,
+        )
+    ).json()
+
+    # 4. Trivandrum Admin must only see Trivandrum users in /users, /users/assignable, /hierarchy/overview, /hierarchy/tree
+    users_a_res = await async_client.get("/api/v1/users/", headers=admin_a_headers)
+    assert users_a_res.status_code == 200
+    emails_a = {u["email"] for u in users_a_res.json()}
+    assert {"admin_tvm@example.com", "ic_tvm@example.com", "staff_tvm@example.com"}.issubset(emails_a)
+    assert "admin_tsr@example.com" not in emails_a
+    assert "ic_tsr@example.com" not in emails_a
+    assert "staff_tsr@example.com" not in emails_a
+    assert "superadmin@example.com" not in emails_a
+
+    assignable_a_res = await async_client.get("/api/v1/users/assignable", headers=admin_a_headers)
+    assert assignable_a_res.status_code == 200
+    assignable_emails_a = {u["email"] for u in assignable_a_res.json()}
+    assert "ic_tvm@example.com" in assignable_emails_a
+    assert "staff_tvm@example.com" in assignable_emails_a
+    assert "ic_tsr@example.com" not in assignable_emails_a
+    assert "staff_tsr@example.com" not in assignable_emails_a
+
+    overview_a_res = await async_client.get("/api/v1/hierarchy/overview", headers=admin_a_headers)
+    assert overview_a_res.status_code == 200
+    overview_emails_a = {u["email"] for u in overview_a_res.json()}
+    assert "ic_tvm@example.com" in overview_emails_a
+    assert "staff_tvm@example.com" in overview_emails_a
+    assert "ic_tsr@example.com" not in overview_emails_a
+    assert "staff_tsr@example.com" not in overview_emails_a
+
+    # 5. Trivandrum In-Charge (same department "Sales") must NOT see Thrissur users
+    ic_users_res = await async_client.get("/api/v1/users/", headers=ic_a_headers)
+    assert ic_users_res.status_code == 200
+    ic_emails = {u["email"] for u in ic_users_res.json()}
+    assert "staff_tvm@example.com" in ic_emails
+    assert "staff_tsr@example.com" not in ic_emails
+
+    # 6. Cross-branch direct operations by Trivandrum Admin must be forbidden (403)
+    assert (await async_client.get(f"/api/v1/users/{staff_b['id']}", headers=admin_a_headers)).status_code == 403
+    assert (await async_client.get(f"/api/v1/users/{admin_b_id}", headers=admin_a_headers)).status_code == 403
+    assert (
+        await async_client.put(
+            f"/api/v1/users/{staff_b['id']}",
+            json={"full_name": "Hacked"},
+            headers=admin_a_headers,
+        )
+    ).status_code == 403
+    assert (await async_client.delete(f"/api/v1/users/{staff_b['id']}", headers=admin_a_headers)).status_code == 403
+    assert (
+        await async_client.post(
+            "/api/v1/users/",
+            json={
+                "email": "cross_branch@example.com",
+                "full_name": "Cross Branch",
+                "password": "Password123!",
+                "role": "IN_CHARGE",
+                "branch": "Thrissur",
+            },
+            headers=admin_a_headers,
+        )
+    ).status_code == 403
+    assert (
+        await async_client.post(
+            "/api/v1/tasks/",
+            json={"title": "Cross Branch Task", "assigned_to_id": staff_b["id"]},
+            headers=admin_a_headers,
+        )
+    ).status_code == 403
+
+    # 7. Super Admin still sees users across all branches
+    sa_users_res = await async_client.get("/api/v1/users/", headers=sa_headers)
+    assert sa_users_res.status_code == 200
+    sa_emails = {u["email"] for u in sa_users_res.json()}
+    assert {"admin_tvm@example.com", "admin_tsr@example.com", "staff_tvm@example.com", "staff_tsr@example.com"}.issubset(sa_emails)
+
+

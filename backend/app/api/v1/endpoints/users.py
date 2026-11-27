@@ -1,9 +1,10 @@
 from typing import Any, List, Optional
 import uuid
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.permissions import HierarchyPermissionError
 from app.db.session import get_db
 from app.models.user import Role, User
 from app.schemas.user import UserBrief, UserCreate, UserLeaveUpdate, UserOut, UserUpdate
@@ -152,6 +153,18 @@ async def get_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+
+    if current_user.id != user.id and current_user.role != Role.SUPER_ADMIN:
+        if current_user.role == Role.STAFF:
+            raise HierarchyPermissionError("Staff can only view their own user profile.")
+        if current_user.role == Role.ADMIN and user.role == Role.SUPER_ADMIN:
+            raise HierarchyPermissionError("Admins cannot view Super Admin accounts.")
+        op_branch = (current_user.branch or "").strip().lower()
+        target_branch = (user.branch or "").strip().lower()
+        if op_branch and target_branch != op_branch:
+            raise HierarchyPermissionError(
+                f"You can only view users within your own branch ('{current_user.branch}')."
+            )
 
     can_see_login = current_user.role in [Role.SUPER_ADMIN, Role.ADMIN] or current_user.id == user.id
     today_login = UserService.get_effective_today_first_login(user) if can_see_login else None

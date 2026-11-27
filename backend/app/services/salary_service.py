@@ -225,6 +225,13 @@ class SalaryService:
                 detail="Admins cannot assign salary schedules to other Admins or Super Admins.",
             )
 
+        if operator.role == Role.ADMIN and operator.branch and operator.branch.strip():
+            if (target.branch or "").strip().lower() != operator.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only assign salary schedules to users in their branch ('{operator.branch}').",
+                )
+
         if salary_schedule_id:
             sched = await SalaryService.get_by_id(session, salary_schedule_id)
             if not sched:

@@ -71,6 +71,19 @@ async def get_user_salary(
             detail="User not found.",
         )
 
+    if current_user.id != user_id and current_user.role == Role.ADMIN:
+        if target_user.role == Role.SUPER_ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admins cannot view Super Admin salary statements.",
+            )
+        if current_user.branch and current_user.branch.strip():
+            if (target_user.branch or "").strip().lower() != current_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only view salary statements for users in their branch ('{current_user.branch}').",
+                )
+
     return await SalaryService.calculate_user_salary(session, target_user, month)
 
 

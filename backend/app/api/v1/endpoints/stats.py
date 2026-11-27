@@ -25,6 +25,12 @@ async def get_dashboard_stats(
 ) -> Any:
     # 1. User counts by role
     users_stmt = select(User.role, func.count(User.id)).group_by(User.role)
+    if current_user.role == Role.ADMIN:
+        users_stmt = users_stmt.where(User.role != Role.SUPER_ADMIN)
+        if current_user.branch and current_user.branch.strip():
+            users_stmt = users_stmt.where(
+                func.lower(func.trim(User.branch)) == current_user.branch.strip().lower()
+            )
     users_res = await session.execute(users_stmt)
     user_counts = {role.value: count for role, count in users_res.all()}
     for r in Role:
@@ -80,6 +86,10 @@ async def get_dashboard_stats(
         )
         if current_user.role == Role.ADMIN:
             att_stmt = att_stmt.where(User.role != Role.SUPER_ADMIN)
+            if current_user.branch and current_user.branch.strip():
+                att_stmt = att_stmt.where(
+                    func.lower(func.trim(User.branch)) == current_user.branch.strip().lower()
+                )
         att_res = await session.execute(att_stmt)
         att_records = att_res.scalars().all()
         today_logged_in_count = len(att_records)

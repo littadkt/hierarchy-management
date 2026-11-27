@@ -10,6 +10,18 @@ class HierarchyPermissionError(HTTPException):
         super().__init__(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
+def _validate_same_branch(operator: User, target: User, action: str) -> None:
+    """Enforce that branch-scoped operators only act on users within their own branch."""
+    op_branch = (operator.branch or "").strip()
+    if not op_branch:
+        return
+    target_branch = (target.branch or "").strip()
+    if target_branch.lower() != op_branch.lower():
+        raise HierarchyPermissionError(
+            f"You can only {action} users within your own branch ('{operator.branch}')."
+        )
+
+
 def get_allowed_roles_to_create(operator_role: Role) -> List[Role]:
     """
     Returns list of roles that operator_role is authorized to create.
@@ -56,6 +68,7 @@ def validate_can_edit_user(operator: User, target: User) -> None:
         if target.role == Role.IN_CHARGE:
             raise HierarchyPermissionError("Admin is restricted from editing In-charge accounts.")
         if target.role in [Role.TEAM_LEADER, Role.STAFF]:
+            _validate_same_branch(operator, target, "edit")
             return
         raise HierarchyPermissionError("Admin cannot edit this user account.")
 
@@ -64,6 +77,7 @@ def validate_can_edit_user(operator: User, target: User) -> None:
         if target.role == Role.TEAM_LEADER:
             raise HierarchyPermissionError("In-charge is restricted from editing Team Leader accounts.")
         if target.role == Role.STAFF:
+            _validate_same_branch(operator, target, "edit")
             return
         raise HierarchyPermissionError("In-charge cannot edit this user account.")
 
@@ -90,6 +104,7 @@ def validate_can_delete_user(operator: User, target: User) -> None:
         if target.role == Role.IN_CHARGE:
             raise HierarchyPermissionError("Admin is restricted from deleting In-charge accounts.")
         if target.role in [Role.TEAM_LEADER, Role.STAFF]:
+            _validate_same_branch(operator, target, "delete")
             return
         raise HierarchyPermissionError("Admin cannot delete this user account.")
 
@@ -98,6 +113,7 @@ def validate_can_delete_user(operator: User, target: User) -> None:
         if target.role == Role.TEAM_LEADER:
             raise HierarchyPermissionError("In-charge is restricted from deleting Team Leader accounts.")
         if target.role == Role.STAFF:
+            _validate_same_branch(operator, target, "delete")
             return
         raise HierarchyPermissionError("In-charge cannot delete this user account.")
 
@@ -129,8 +145,9 @@ def validate_can_assign_task(operator: User, assignee: User) -> None:
         return
 
     if operator.role == Role.ADMIN:
-        # Up to staff level (In-charge, Team Leader, Staff)
+        # Up to staff level (In-charge, Team Leader, Staff) within same branch
         if assignee.role in [Role.IN_CHARGE, Role.TEAM_LEADER, Role.STAFF]:
+            _validate_same_branch(operator, assignee, "assign tasks to")
             return
         raise HierarchyPermissionError("Admin can only assign tasks up to Staff level (In-charge, Team Leader, Staff).")
 
