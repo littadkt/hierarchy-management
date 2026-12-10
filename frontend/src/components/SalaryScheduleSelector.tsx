@@ -23,6 +23,7 @@ interface SalaryScheduleSelectorProps {
   showLiveBreakdown?: boolean;
   compact?: boolean;
   required?: boolean;
+  refreshTrigger?: number;
 }
 
 export const SalaryScheduleSelector: React.FC<SalaryScheduleSelectorProps> = ({
@@ -32,6 +33,7 @@ export const SalaryScheduleSelector: React.FC<SalaryScheduleSelectorProps> = ({
   showLiveBreakdown = true,
   compact = false,
   required = false,
+  refreshTrigger = 0,
 }) => {
   const [schedules, setSchedules] = useState<SalarySchedule[]>([]);
   const [loading, setLoading] = useState(false);
@@ -74,7 +76,7 @@ export const SalaryScheduleSelector: React.FC<SalaryScheduleSelectorProps> = ({
 
   useEffect(() => {
     loadSchedules();
-  }, []);
+  }, [refreshTrigger]);
 
   const selectedSchedule = schedules.find((s) => s.id === (value || ""));
 

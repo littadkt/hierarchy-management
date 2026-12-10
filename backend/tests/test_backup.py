@@ -86,12 +86,15 @@ async def test_backup_status_and_lifecycle(async_client: AsyncClient):
     assert len(dl_res.content) > 0
     assert b"PostgreSQL database dump" in dl_res.content or b"CREATE TABLE" in dl_res.content
 
-    # Verify backup includes departments and users department column
+    # Verify backup includes departments, users, salary_schedules, wages_schedules, leave_requests
     content_str = dl_res.content.decode("utf-8", errors="ignore")
     assert "public.departments" in content_str
     assert "COPY public.departments" in content_str
     assert "department" in content_str
     assert "COPY public.users" in content_str
+    assert "public.salary_schedules" in content_str
+    assert "public.wages_schedules" in content_str
+    assert "public.leave_requests" in content_str
 
     # 6. Delete test backup
     del_res = await async_client.delete(f"/api/v1/backup/{created_filename}", headers=sa_headers)

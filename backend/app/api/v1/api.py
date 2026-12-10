@@ -10,6 +10,7 @@ from app.api.v1.endpoints import (
     departments,
     hierarchy,
     inventory,
+    leave_requests,
     purchase_requests,
     stats,
     tasks,
@@ -21,6 +22,7 @@ from app.api.v1.endpoints import (
     schedules,
     salary,
     salary_schedules,
+    wages_schedules,
     notifications,
 )
 
@@ -49,10 +51,16 @@ api_router.include_router(
     attendance.router, prefix="/attendance", tags=["Attendance & Check-in"]
 )
 api_router.include_router(
+    leave_requests.router, prefix="/leave-requests", tags=["Leave Requests"]
+)
+api_router.include_router(
     schedules.router, prefix="/schedules", tags=["Time Schedules & Shifts"]
 )
 api_router.include_router(
     salary_schedules.router, prefix="/salary-schedules", tags=["Salary Schedules"]
+)
+api_router.include_router(
+    wages_schedules.router, prefix="/wages-schedules", tags=["Wages Schedules"]
 )
 api_router.include_router(
     salary.router, prefix="/salary", tags=["Salary & Compensation"]

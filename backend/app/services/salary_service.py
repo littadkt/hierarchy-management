@@ -329,6 +329,7 @@ class SalaryService:
         present_days = 0.0
         half_days = 0.0
         leave_days = 0.0
+        paid_leave_days = 0.0
         total_hours_worked = 0.0
         total_overtime_hours = 0.0
 
@@ -340,16 +341,24 @@ class SalaryService:
                 half_days += 1.0
             elif rec.status == AttendanceStatus.ON_LEAVE:
                 leave_days += 1.0
+            elif rec.status == AttendanceStatus.PAID_LEAVE:
+                paid_leave_days += 1.0
             elif rec.status in [AttendanceStatus.PRESENT, AttendanceStatus.CHECKED_IN, AttendanceStatus.LATE]:
                 present_days += 1.0
 
-            # Overtime calculation: any hours beyond daily_working_hours on a given day
-            if hrs > daily_hours:
+            # Overtime calculation:
+            # - If overtime_status == "APPROVED", use approved overtime_hours
+            # - If overtime_status in ("PENDING", "REJECTED", "AUTO_CLOSED"), overtime is 0.0
+            # - Legacy fallback ("NONE"): hours beyond daily_working_hours
+            ot_status = getattr(rec, "overtime_status", "NONE") or "NONE"
+            if ot_status == "APPROVED":
+                total_overtime_hours += round(rec.overtime_hours or 0.0, 2)
+            elif ot_status == "NONE" and hrs > daily_hours:
                 ot_hrs = round(hrs - daily_hours, 2)
                 total_overtime_hours += ot_hrs
 
-        # Effective working days: 1 full day for present/late/checked_in, 0.5 for half day
-        effective_working_days = round(present_days + (0.5 * half_days), 2)
+        # Effective working days: 1 full day for present/late/checked_in/paid_leave, 0.5 for half day
+        effective_working_days = round(present_days + paid_leave_days + (0.5 * half_days), 2)
 
         # Monetary calculations:
         # Half day deduction: 0.5 * per_day_salary per half day
@@ -380,6 +389,7 @@ class SalaryService:
             present_days=present_days,
             half_days=half_days,
             leave_days=leave_days,
+            paid_leave_days=paid_leave_days,
             effective_working_days=effective_working_days,
             total_hours_worked=round(total_hours_worked, 2),
             total_overtime_hours=round(total_overtime_hours, 2),

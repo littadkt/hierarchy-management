@@ -391,8 +391,9 @@ class BackupService:
                 if safety_snapshot and Path(safety_snapshot["filepath"]).is_file():
                     try:
                         logger.warning(f"Rolling back to safety snapshot '{safety_snapshot['filename']}'...")
+                        rb_psql = BackupService.find_pg_binary("psql")
                         rb_cmd = [
-                            psql_bin,
+                            rb_psql,
                             "-h", db_host,
                             "-p", str(settings.POSTGRES_PORT),
                             "-U", settings.POSTGRES_USER,

@@ -18,6 +18,11 @@ class CheckInRequest(BaseModel):
 
 class CheckOutRequest(BaseModel):
     note: Optional[str] = Field(None, max_length=255, description="Optional check-out summary or note")
+    latitude: Optional[float] = Field(None, description="GPS Latitude captured at check-out")
+    longitude: Optional[float] = Field(None, description="GPS Longitude captured at check-out")
+    accuracy: Optional[float] = Field(None, description="GPS accuracy in meters at check-out")
+    wifi_ssid: Optional[str] = Field(None, max_length=100, description="Connected Wi-Fi SSID name at check-out")
+    client_ip: Optional[str] = Field(None, max_length=100, description="Deprecated; ignored server-side for network security")
 
 
 class CheckInApprovalDecision(BaseModel):
@@ -46,6 +51,18 @@ class AttendanceOut(BaseModel):
     longitude: Optional[float] = None
     accuracy: Optional[float] = None
     wifi_ssid: Optional[str] = None
+    checkout_requires_approval: bool = False
+    check_out_ip_address: Optional[str] = None
+    check_out_latitude: Optional[float] = None
+    check_out_longitude: Optional[float] = None
+    check_out_accuracy: Optional[float] = None
+    check_out_wifi_ssid: Optional[str] = None
+    overtime_status: str = "NONE"
+    overtime_hours: float = 0.0
+    overtime_requested_at: Optional[datetime] = None
+    overtime_approved_by_id: Optional[uuid.UUID] = None
+    overtime_approved_at: Optional[datetime] = None
+    overtime_rejection_reason: Optional[str] = None
     approved_by_id: Optional[uuid.UUID] = None
     approved_at: Optional[datetime] = None
     rejection_reason: Optional[str] = None

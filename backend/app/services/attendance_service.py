@@ -329,6 +329,125 @@ class AttendanceService:
         )
 
     @staticmethod
+    async def _evaluate_network_restriction(
+        session: AsyncSession,
+        user: User,
+        ip_address: Optional[str] = None,
+        wifi_ssid: Optional[str] = None,
+    ) -> tuple[bool, Optional[str], Optional[str]]:
+        """Check branch or global Wi-Fi/IP restriction; returns (requires_approval, effective_ips, effective_ssid)."""
+        effective_allowed_ips = settings.ALLOWED_WIFI_IPS
+        effective_ssid = settings.ALLOWED_WIFI_SSID
+
+        if user.branch:
+            b_stmt = select(Branch).where(func.lower(Branch.name) == user.branch.strip().lower())
+            branch = (await session.execute(b_stmt)).scalar_one_or_none()
+            if branch:
+                if branch.allowed_wifi_ips and branch.allowed_wifi_ips.strip():
+                    effective_allowed_ips = branch.allowed_wifi_ips.strip()
+                if branch.wifi_ssid and branch.wifi_ssid.strip():
+                    effective_ssid = branch.wifi_ssid.strip()
+
+        requires_approval = False
+        if effective_allowed_ips or effective_ssid:
+            is_matched = False
+            if effective_allowed_ips and is_ip_in_network(ip_address, effective_allowed_ips):
+                is_matched = True
+            if effective_ssid and wifi_ssid and effective_ssid.strip().lower() == wifi_ssid.strip().lower():
+                is_matched = True
+            if not is_matched:
+                requires_approval = True
+
+        return requires_approval, effective_allowed_ips, effective_ssid
+
+    @staticmethod
+    async def _dispatch_off_network_approval_notifications(
+        session: AsyncSession,
+        user: User,
+        record: Attendance,
+        punch_type: str,
+        ip_address: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+    ) -> None:
+        """Notify supervisors and broadcast when an off-network check-in or check-out requires approval."""
+        try:
+            from app.services.notification_service import NotificationService
+            user_branch_clean = user.branch.strip().lower() if user.branch and user.branch.strip() else None
+            user_dept_clean = user.department.strip().lower() if user.department and user.department.strip() else None
+
+            notif_conditions = [
+                User.role == Role.SUPER_ADMIN,
+                and_(
+                    User.role == Role.ADMIN,
+                    or_(
+                        func.lower(func.trim(User.branch)) == user_branch_clean,
+                        User.branch.is_(None),
+                    ) if user_branch_clean else True,
+                ),
+            ]
+
+            in_charge_conds = []
+            if user_branch_clean:
+                in_charge_conds.append(func.lower(func.trim(User.branch)) == user_branch_clean)
+            if user_dept_clean:
+                in_charge_conds.append(func.lower(func.trim(User.department)) == user_dept_clean)
+            if user.reports_to_id:
+                in_charge_conds.append(User.id == user.reports_to_id)
+            if in_charge_conds:
+                notif_conditions.append(and_(User.role == Role.IN_CHARGE, or_(*in_charge_conds)))
+
+            tl_conds = []
+            if user.reports_to_id:
+                tl_conds.append(User.id == user.reports_to_id)
+            if user_dept_clean:
+                tl_conds.append(func.lower(func.trim(User.department)) == user_dept_clean)
+            if tl_conds:
+                notif_conditions.append(and_(User.role == Role.TEAM_LEADER, or_(*tl_conds)))
+
+            admin_stmt = select(User).where(
+                or_(*notif_conditions),
+                User.is_active == True,
+                User.id != user.id,
+            )
+            admins = (await session.execute(admin_stmt)).scalars().all()
+            gps_info = f"GPS: Lat {latitude:.5f}, Lng {longitude:.5f}" if latitude and longitude else "GPS not provided"
+            is_checkout = punch_type == "CHECK_OUT"
+            notif_title = "Check-out Approval Requested" if is_checkout else "Check-in Approval Requested"
+            action_verb = "checked out" if is_checkout else "checked in"
+            notif_msg = f"{user.full_name} ({user.branch or 'General'}) {action_verb} outside office Wi-Fi (IP: {ip_address or 'Unknown'}). {gps_info}. Approval required."
+
+            for adm in admins:
+                try:
+                    await NotificationService.create(
+                        session=session,
+                        user_id=adm.id,
+                        title=notif_title,
+                        message=notif_msg,
+                        notification_type="CHECKIN_APPROVAL_REQUEST",
+                        link="/approvals?tab=checkins",
+                    )
+                except Exception as ex:
+                    logger.error(f"Failed to deliver {action_verb} notification to admin {adm.id}: {ex}")
+
+            await broadcaster.broadcast(
+                "CHECKIN_APPROVAL_REQUESTED",
+                {
+                    "attendance_id": str(record.id),
+                    "user_id": str(user.id),
+                    "user_name": user.full_name,
+                    "date": record.date,
+                    "punch_type": punch_type,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "ip_address": ip_address,
+                    "branch": user.branch,
+                },
+            )
+        except Exception as ex:
+            logger.error(f"Failed to broadcast {punch_type} approval request: {ex}")
+
+    @staticmethod
     async def check_in(
         session: AsyncSession,
         user: User,
@@ -343,34 +462,12 @@ class AttendanceService:
         now_utc = datetime.now(timezone.utc)
         now_local = datetime.now().astimezone()
 
-        # Check office Wi-Fi / network restriction (Branch level or global fallback from .env)
-        effective_allowed_ips = settings.ALLOWED_WIFI_IPS
-        effective_ssid = settings.ALLOWED_WIFI_SSID
-
-        branch = None
-        if user.branch:
-            b_stmt = select(Branch).where(func.lower(Branch.name) == user.branch.strip().lower())
-            branch = (await session.execute(b_stmt)).scalar_one_or_none()
-            if branch:
-                if branch.allowed_wifi_ips and branch.allowed_wifi_ips.strip():
-                    effective_allowed_ips = branch.allowed_wifi_ips.strip()
-                if branch.wifi_ssid and branch.wifi_ssid.strip():
-                    effective_ssid = branch.wifi_ssid.strip()
-
-        requires_approval = False
-        approval_status = "APPROVED"
-
-        # Check if Wi-Fi or IP restrictions are configured
-        if effective_allowed_ips or effective_ssid:
-            is_matched = False
-            if effective_allowed_ips and is_ip_in_network(ip_address, effective_allowed_ips):
-                is_matched = True
-            if effective_ssid and wifi_ssid and effective_ssid.strip().lower() == wifi_ssid.strip().lower():
-                is_matched = True
-
-            if not is_matched:
-                requires_approval = True
-                approval_status = "PENDING"
+        requires_approval, effective_allowed_ips, effective_ssid = (
+            await AttendanceService._evaluate_network_restriction(
+                session, user, ip_address=ip_address, wifi_ssid=wifi_ssid
+            )
+        )
+        approval_status = "PENDING" if requires_approval else "APPROVED"
 
         stmt = (
             select(Attendance)
@@ -537,80 +634,15 @@ class AttendanceService:
 
         # If approval required, dispatch notifications to Super Admins, Admins, In-Charges and Team Leaders
         if record.requires_approval and record.approval_status == "PENDING":
-            try:
-                from app.services.notification_service import NotificationService
-                user_branch_clean = user.branch.strip().lower() if user.branch and user.branch.strip() else None
-                user_dept_clean = user.department.strip().lower() if user.department and user.department.strip() else None
-
-                notif_conditions = [
-                    User.role == Role.SUPER_ADMIN,
-                    and_(
-                        User.role == Role.ADMIN,
-                        or_(
-                            func.lower(func.trim(User.branch)) == user_branch_clean,
-                            User.branch.is_(None),
-                        ) if user_branch_clean else True,
-                    ),
-                ]
-
-                # In-Charge notifications (same branch and/or department, or direct report)
-                in_charge_conds = []
-                if user_branch_clean:
-                    in_charge_conds.append(func.lower(func.trim(User.branch)) == user_branch_clean)
-                if user_dept_clean:
-                    in_charge_conds.append(func.lower(func.trim(User.department)) == user_dept_clean)
-                if user.reports_to_id:
-                    in_charge_conds.append(User.id == user.reports_to_id)
-                if in_charge_conds:
-                    notif_conditions.append(and_(User.role == Role.IN_CHARGE, or_(*in_charge_conds)))
-
-                # Team Leader notifications (direct subordinate or same department)
-                tl_conds = []
-                if user.reports_to_id:
-                    tl_conds.append(User.id == user.reports_to_id)
-                if user_dept_clean:
-                    tl_conds.append(func.lower(func.trim(User.department)) == user_dept_clean)
-                if tl_conds:
-                    notif_conditions.append(and_(User.role == Role.TEAM_LEADER, or_(*tl_conds)))
-
-                admin_stmt = select(User).where(
-                    or_(*notif_conditions),
-                    User.is_active == True,
-                    User.id != user.id,
-                )
-                admins = (await session.execute(admin_stmt)).scalars().all()
-                gps_info = f"GPS: Lat {latitude:.5f}, Lng {longitude:.5f}" if latitude and longitude else "GPS not provided"
-                notif_title = "Check-in Approval Requested"
-                notif_msg = f"{user.full_name} ({user.branch or 'General'}) checked in outside office Wi-Fi (IP: {ip_address or 'Unknown'}). {gps_info}. Approval required."
-
-                for adm in admins:
-                    try:
-                        await NotificationService.create(
-                            session=session,
-                            user_id=adm.id,
-                            title=notif_title,
-                            message=notif_msg,
-                            notification_type="CHECKIN_APPROVAL_REQUEST",
-                            link="/approvals?tab=checkins",
-                        )
-                    except Exception as ex:
-                        logger.error(f"Failed to deliver check-in notification to admin {adm.id}: {ex}")
-
-                await broadcaster.broadcast(
-                    "CHECKIN_APPROVAL_REQUESTED",
-                    {
-                        "attendance_id": str(record.id),
-                        "user_id": str(user.id),
-                        "user_name": user.full_name,
-                        "date": record.date,
-                        "latitude": latitude,
-                        "longitude": longitude,
-                        "ip_address": ip_address,
-                        "branch": user.branch,
-                    },
-                )
-            except Exception as ex:
-                logger.error(f"Failed to broadcast check-in approval request: {ex}")
+            await AttendanceService._dispatch_off_network_approval_notifications(
+                session=session,
+                user=user,
+                record=record,
+                punch_type="CHECK_IN",
+                ip_address=ip_address,
+                latitude=latitude,
+                longitude=longitude,
+            )
 
         # High-visibility console log showing detected IP and verification
         gps_summary = (
@@ -657,18 +689,423 @@ class AttendanceService:
         return record
 
     @staticmethod
+    async def process_missed_checkouts(
+        session: AsyncSession,
+        now_local: Optional[datetime] = None,
+    ) -> dict:
+        """
+        1. Midnight auto-checkout: Any unclosed attendance from a previous date (date < today)
+           is automatically checked out at its scheduled checkout time with 0 overtime.
+        2. Missed-checkout overtime request: Any active attendance for today past its scheduled
+           checkout time with overtime_status == 'NONE' generates a PENDING overtime request
+           assigned to Admins and Super Admins.
+        """
+        local_now = now_local or datetime.now().astimezone()
+        today_str = local_now.strftime("%Y-%m-%d")
+        now_utc = local_now.astimezone(timezone.utc)
+
+        auto_closed_count = 0
+        overtime_requested_count = 0
+
+        # 1. Midnight auto-checkout for previous days still open
+        past_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.check_out_time.is_(None),
+                Attendance.date < today_str,
+            )
+        )
+        past_records = (await session.execute(past_stmt)).scalars().all()
+        for att in past_records:
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, att.user, tzinfo=local_now.tzinfo)
+            if not sched_dt:
+                sched_dt = att.check_in_time
+            AttendanceService._finalize_on_time_checkout(
+                att,
+                sched_dt,
+                "[Auto Check-Out] Missed check-out before midnight; marked checked out on time with no overtime.",
+            )
+            if att.overtime_status in ("NONE", "PENDING"):
+                att.overtime_status = "AUTO_CLOSED"
+                att.overtime_rejection_reason = "Missed check-out before 12:00 AM midnight; no overtime granted."
+            att.updated_at = now_utc
+            auto_closed_count += 1
+
+        # 2. Today's active attendances past scheduled checkout time
+        today_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.date == today_str,
+                Attendance.check_in_time.isnot(None),
+                Attendance.check_out_time.is_(None),
+                Attendance.overtime_status == "NONE",
+            )
+        )
+        today_records = (await session.execute(today_stmt)).scalars().all()
+        pending_to_notify = []
+        for att in today_records:
+            u = att.user
+            if not u:
+                continue
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, u, tzinfo=local_now.tzinfo)
+            if sched_dt and now_utc >= sched_dt:
+                att.overtime_status = "PENDING"
+                att.overtime_requested_at = now_utc
+                att.updated_at = now_utc
+                sched_out_str = att.schedule_check_out or (
+                    u.check_out_time or (u.schedule.check_out_time if u.schedule else "")
+                ) or ""
+                pending_to_notify.append((u, att, sched_out_str))
+                overtime_requested_count += 1
+
+        if auto_closed_count > 0 or overtime_requested_count > 0:
+            await session.commit()
+
+        for u, att, sched_out_str in pending_to_notify:
+            await AttendanceService._dispatch_overtime_notifications(
+                session=session,
+                user=u,
+                record=att,
+                sched_out_str=sched_out_str,
+            )
+
+        return {
+            "auto_closed": auto_closed_count,
+            "overtime_requested": overtime_requested_count,
+        }
+
+    @staticmethod
+    async def list_pending_overtime_approvals(
+        session: AsyncSession,
+        current_user: User,
+        branch: Optional[str] = None,
+    ) -> List[Attendance]:
+        """List all attendance records with PENDING overtime / auto-checkout requests (Admin & Super Admin only)."""
+        if current_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can view overtime approval requests.",
+            )
+
+        user_alias = aliased(User)
+        stmt = (
+            select(Attendance)
+            .join(user_alias, Attendance.user_id == user_alias.id)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.overtime_status == "PENDING")
+            .order_by(desc(Attendance.overtime_requested_at), desc(Attendance.check_in_time))
+        )
+
+        if current_user.role == Role.ADMIN and current_user.branch and current_user.branch.strip():
+            admin_branch_clean = current_user.branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == admin_branch_clean)
+
+        if branch and branch.strip() and branch.strip().upper() != "ALL":
+            b_clean = branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == b_clean)
+
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    @staticmethod
+    async def approve_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+    ) -> Attendance:
+        """Approve an overtime / missed-checkout request (Admin & Super Admin only)."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can approve overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only approve overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        record.overtime_status = "APPROVED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = None
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if record.check_out_time and sched_checkout_dt and record.check_out_time > sched_checkout_dt:
+            record.overtime_hours = round(
+                (record.check_out_time - sched_checkout_dt).total_seconds() / 3600.0, 2
+            )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Approved",
+                message=f"Your overtime request for {record.date} has been approved by {admin_user.full_name}.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime approval notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_APPROVED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "APPROVED",
+                "overtime_hours": record.overtime_hours,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def reject_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+        reason: Optional[str] = None,
+    ) -> Attendance:
+        """Reject an overtime request; marks user as checked out on scheduled time with 0 overtime."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can reject overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only reject overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        clean_reason = reason.strip() if reason and reason.strip() else "Overtime not approved"
+        record.overtime_status = "REJECTED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = clean_reason
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if not sched_checkout_dt:
+            sched_checkout_dt = record.check_out_time or record.check_in_time
+        AttendanceService._finalize_on_time_checkout(
+            record,
+            sched_checkout_dt,
+            f"[Auto Check-Out] Overtime rejected ({clean_reason}); marked checked out on scheduled time.",
+        )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Rejected",
+                message=f"Your overtime request for {record.date} was rejected by {admin_user.full_name}. Marked checked out on time with no overtime.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime rejection notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_REJECTED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "REJECTED",
+                "overtime_hours": 0.0,
+            },
+        )
+        return record
+
+    @staticmethod
+    def _get_scheduled_checkout_dt(
+        record: Attendance,
+        user: Optional[User] = None,
+        tzinfo: Optional[Any] = None,
+    ) -> Optional[datetime]:
+        """Resolve the scheduled checkout datetime (UTC) for an attendance record's date."""
+        u = user or record.user
+        sched_out = record.schedule_check_out or (
+            (u.check_out_time or (u.schedule.check_out_time if getattr(u, "schedule", None) else None))
+            if u
+            else None
+        )
+        if not sched_out or ":" not in sched_out:
+            return None
+        try:
+            parts = sched_out.strip().split(":")
+            hour, minute = int(parts[0]), int(parts[1])
+            d = datetime.strptime(record.date.strip(), "%Y-%m-%d").date()
+            tz = tzinfo or datetime.now().astimezone().tzinfo
+            local_dt = datetime(d.year, d.month, d.day, hour, minute, 0, tzinfo=tz)
+            return local_dt.astimezone(timezone.utc)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _finalize_on_time_checkout(
+        record: Attendance,
+        sched_checkout_dt: datetime,
+        note_msg: str,
+    ) -> None:
+        """Mark attendance record as checked out at scheduled checkout time with zero overtime."""
+        checkout_dt = max(sched_checkout_dt, record.check_in_time)
+        record.check_out_time = checkout_dt
+        duration_seconds = max(0.0, (checkout_dt - record.check_in_time).total_seconds())
+        total_hours = round(duration_seconds / 3600.0, 2)
+        record.total_hours = total_hours
+        record.overtime_hours = 0.0
+
+        if record.status == AttendanceStatus.HALF_DAY or record.is_late:
+            record.status = AttendanceStatus.HALF_DAY
+        elif total_hours < 4.0:
+            record.status = AttendanceStatus.HALF_DAY
+        else:
+            record.status = AttendanceStatus.PRESENT
+
+        combined_out = (
+            f"{record.check_out_note} | {note_msg}"
+            if record.check_out_note
+            else note_msg
+        )
+        record.check_out_note = combined_out[-250:] if len(combined_out) > 250 else combined_out
+
+    @staticmethod
+    async def _dispatch_overtime_notifications(
+        session: AsyncSession,
+        user: User,
+        record: Attendance,
+        sched_out_str: str,
+    ) -> None:
+        """Notify Admins (in user's branch) and Super Admins when a user misses scheduled checkout."""
+        try:
+            from app.services.notification_service import NotificationService
+
+            user_branch_clean = user.branch.strip().lower() if user.branch and user.branch.strip() else None
+            notif_conditions = [
+                User.role == Role.SUPER_ADMIN,
+                and_(
+                    User.role == Role.ADMIN,
+                    or_(
+                        func.lower(func.trim(User.branch)) == user_branch_clean,
+                        User.branch.is_(None),
+                    ) if user_branch_clean else True,
+                ),
+            ]
+            admin_stmt = select(User).where(
+                or_(*notif_conditions),
+                User.is_active == True,
+                User.id != user.id,
+            )
+            admins = (await session.execute(admin_stmt)).scalars().all()
+            notif_title = "Overtime / Auto Check-out Request"
+            notif_msg = (
+                f"{user.full_name} ({user.branch or 'General'}) did not check out at scheduled time "
+                f"({sched_out_str}) on {record.date}. Approve overtime or reject to close on time."
+            )
+            for adm in admins:
+                try:
+                    await NotificationService.create(
+                        session=session,
+                        user_id=adm.id,
+                        title=notif_title,
+                        message=notif_msg,
+                        notification_type="OVERTIME_APPROVAL_REQUEST",
+                        link="/approvals?tab=overtime",
+                    )
+                except Exception as ex:
+                    logger.error(f"Failed to deliver overtime notification to admin {adm.id}: {ex}")
+
+            await broadcaster.broadcast(
+                "OVERTIME_APPROVAL_REQUESTED",
+                {
+                    "attendance_id": str(record.id),
+                    "user_id": str(user.id),
+                    "user_name": user.full_name,
+                    "date": record.date,
+                    "branch": user.branch,
+                    "schedule_check_out": sched_out_str,
+                },
+            )
+        except Exception as ex:
+            logger.error(f"Failed to dispatch overtime notifications: {ex}")
+
+    @staticmethod
     async def check_out(
         session: AsyncSession,
         user: User,
         note: Optional[str] = None,
         ip_address: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        accuracy: Optional[float] = None,
+        wifi_ssid: Optional[str] = None,
     ) -> Attendance:
         today = AttendanceService.get_today_date_str()
         now_utc = datetime.now(timezone.utc)
 
         stmt = (
             select(Attendance)
-            .options(selectinload(Attendance.user))
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
             .where(Attendance.user_id == user.id, Attendance.date == today)
         )
         record = (await session.execute(stmt)).scalar_one_or_none()
@@ -678,6 +1115,12 @@ class AttendanceService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No active check-in session found for today. Please check in first.",
             )
+
+        checkout_requires_approval, effective_allowed_ips, effective_ssid = (
+            await AttendanceService._evaluate_network_restriction(
+                session, user, ip_address=ip_address, wifi_ssid=wifi_ssid
+            )
+        )
 
         record.check_out_time = now_utc
         duration_seconds = max(0.0, (now_utc - record.check_in_time).total_seconds())
@@ -694,16 +1137,92 @@ class AttendanceService:
             else:
                 record.status = AttendanceStatus.PRESENT
 
-        if note:
-            record.check_out_note = (
-                f"{record.check_out_note} | {note.strip()}"
+        record.checkout_requires_approval = checkout_requires_approval
+        record.check_out_ip_address = ip_address
+        record.check_out_latitude = latitude
+        record.check_out_longitude = longitude
+        record.check_out_accuracy = accuracy
+        record.check_out_wifi_ssid = wifi_ssid
+
+        if checkout_requires_approval:
+            record.requires_approval = True
+            record.approval_status = "PENDING"
+            record.approved_by_id = None
+            record.approved_at = None
+            record.rejection_reason = None
+
+        # Evaluate overtime beyond scheduled checkout time
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, user)
+        dispatch_overtime_notif = False
+        if sched_checkout_dt and now_utc > sched_checkout_dt:
+            if record.overtime_status == "APPROVED":
+                record.overtime_hours = round((now_utc - sched_checkout_dt).total_seconds() / 3600.0, 2)
+            elif record.overtime_status == "REJECTED":
+                AttendanceService._finalize_on_time_checkout(
+                    record,
+                    sched_checkout_dt,
+                    "[Auto Check-Out] Overtime was rejected; marked checked out on scheduled time.",
+                )
+            elif record.overtime_status == "NONE":
+                record.overtime_status = "PENDING"
+                record.overtime_requested_at = now_utc
+                record.overtime_hours = 0.0
+                dispatch_overtime_notif = True
+            else:
+                record.overtime_hours = 0.0
+        else:
+            record.overtime_hours = 0.0
+
+        final_out_note = note.strip() if note and note.strip() else None
+        if checkout_requires_approval:
+            gps_desc = f"GPS: ({latitude:.5f}, {longitude:.5f})" if latitude and longitude else "GPS unavailable"
+            off_net_msg = f"Off-network check-out (IP: {ip_address or 'Unknown'}, {gps_desc}). Awaiting Admin Approval."
+            final_out_note = f"{final_out_note} | {off_net_msg}" if final_out_note else off_net_msg
+
+        if final_out_note:
+            combined_out = (
+                f"{record.check_out_note} | {final_out_note}"
                 if record.check_out_note
-                else note.strip()
+                else final_out_note
             )
+            record.check_out_note = combined_out[-250:] if len(combined_out) > 250 else combined_out
         record.updated_at = now_utc
 
         await session.commit()
         await session.refresh(record)
+
+        if dispatch_overtime_notif:
+            sched_out_str = record.schedule_check_out or (
+                user.check_out_time or (user.schedule.check_out_time if getattr(user, "schedule", None) else "")
+            ) or "scheduled time"
+            await AttendanceService._dispatch_overtime_notifications(
+                session=session,
+                user=user,
+                record=record,
+                sched_out_str=sched_out_str,
+            )
+
+        if checkout_requires_approval:
+            await AttendanceService._dispatch_off_network_approval_notifications(
+                session=session,
+                user=user,
+                record=record,
+                punch_type="CHECK_OUT",
+                ip_address=ip_address,
+                latitude=latitude,
+                longitude=longitude,
+            )
+
+        gps_summary = (
+            f"Lat {latitude:.5f}, Lng {longitude:.5f} (Acc: {accuracy or 0:.1f}m)"
+            if latitude and longitude
+            else "Not Provided / Unavailable"
+        )
+        verification_text = (
+            "ON-NETWORK (APPROVED - No Approval Required)"
+            if not checkout_requires_approval
+            else "OFF-NETWORK (PENDING - Supervisor Approval Required)"
+        )
 
         # High-visibility console log showing detected IP and check-out
         log_attendance_event(
@@ -711,8 +1230,13 @@ class AttendanceService:
             user=user,
             ip_address=ip_address,
             details={
+                "Allowed Wi-Fi IPs": effective_allowed_ips or "None",
+                "Allowed SSID": f"{effective_ssid or 'None'} (Client SSID: {wifi_ssid or 'None'})",
+                "Network Match": f"{not checkout_requires_approval} -> {verification_text}",
+                "GPS Location": gps_summary,
                 "Worked Hours": f"{record.total_hours:.2f} hrs",
                 "Final Shift Status": record.status.value,
+                "Approval Status": record.approval_status,
                 "Check-In Time": record.check_in_time.strftime("%Y-%m-%d %H:%M:%S UTC") if record.check_in_time else "None",
                 "Check-Out Time": record.check_out_time.strftime("%Y-%m-%d %H:%M:%S UTC") if record.check_out_time else "None",
                 "Check-In Note": record.check_in_note or "None",
@@ -732,6 +1256,294 @@ class AttendanceService:
                 "check_out_time": out_dt.isoformat(),
                 "total_hours": record.total_hours,
                 "status": record.status.value,
+                "approval_status": record.approval_status,
+                "requires_approval": record.requires_approval,
+                "checkout_requires_approval": record.checkout_requires_approval,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def process_missed_checkouts(
+        session: AsyncSession,
+        now_local: Optional[datetime] = None,
+    ) -> dict:
+        """
+        1. Midnight auto-checkout: Any unclosed attendance from a previous date (date < today)
+           is automatically checked out at its scheduled checkout time with 0 overtime.
+        2. Missed-checkout overtime request: Any active attendance for today past its scheduled
+           checkout time with overtime_status == 'NONE' generates a PENDING overtime request
+           assigned to Admins and Super Admins.
+        """
+        local_now = now_local or datetime.now().astimezone()
+        today_str = local_now.strftime("%Y-%m-%d")
+        now_utc = local_now.astimezone(timezone.utc)
+
+        auto_closed_count = 0
+        overtime_requested_count = 0
+
+        # 1. Midnight auto-checkout for previous days still open
+        past_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.check_out_time.is_(None),
+                Attendance.date < today_str,
+            )
+        )
+        past_records = (await session.execute(past_stmt)).scalars().all()
+        for att in past_records:
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, att.user, tzinfo=local_now.tzinfo)
+            if not sched_dt:
+                sched_dt = att.check_in_time
+            AttendanceService._finalize_on_time_checkout(
+                att,
+                sched_dt,
+                "[Auto Check-Out] Missed check-out before midnight; marked checked out on time with no overtime.",
+            )
+            if att.overtime_status in ("NONE", "PENDING"):
+                att.overtime_status = "AUTO_CLOSED"
+                att.overtime_rejection_reason = "Missed check-out before 12:00 AM midnight; no overtime granted."
+            att.updated_at = now_utc
+            auto_closed_count += 1
+
+        # 2. Today's active attendances past scheduled checkout time
+        today_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.date == today_str,
+                Attendance.check_in_time.isnot(None),
+                Attendance.check_out_time.is_(None),
+                Attendance.overtime_status == "NONE",
+            )
+        )
+        today_records = (await session.execute(today_stmt)).scalars().all()
+        pending_to_notify = []
+        for att in today_records:
+            u = att.user
+            if not u:
+                continue
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, u, tzinfo=local_now.tzinfo)
+            if sched_dt and now_utc >= sched_dt:
+                att.overtime_status = "PENDING"
+                att.overtime_requested_at = now_utc
+                att.updated_at = now_utc
+                sched_out_str = att.schedule_check_out or (
+                    u.check_out_time or (u.schedule.check_out_time if u.schedule else "")
+                ) or ""
+                pending_to_notify.append((u, att, sched_out_str))
+                overtime_requested_count += 1
+
+        if auto_closed_count > 0 or overtime_requested_count > 0:
+            await session.commit()
+
+        for u, att, sched_out_str in pending_to_notify:
+            await AttendanceService._dispatch_overtime_notifications(
+                session=session,
+                user=u,
+                record=att,
+                sched_out_str=sched_out_str,
+            )
+
+        return {
+            "auto_closed": auto_closed_count,
+            "overtime_requested": overtime_requested_count,
+        }
+
+    @staticmethod
+    async def list_pending_overtime_approvals(
+        session: AsyncSession,
+        current_user: User,
+        branch: Optional[str] = None,
+    ) -> List[Attendance]:
+        """List all attendance records with PENDING overtime / auto-checkout requests (Admin & Super Admin only)."""
+        if current_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can view overtime approval requests.",
+            )
+
+        user_alias = aliased(User)
+        stmt = (
+            select(Attendance)
+            .join(user_alias, Attendance.user_id == user_alias.id)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.overtime_status == "PENDING")
+            .order_by(desc(Attendance.overtime_requested_at), desc(Attendance.check_in_time))
+        )
+
+        if current_user.role == Role.ADMIN and current_user.branch and current_user.branch.strip():
+            admin_branch_clean = current_user.branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == admin_branch_clean)
+
+        if branch and branch.strip() and branch.strip().upper() != "ALL":
+            b_clean = branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == b_clean)
+
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    @staticmethod
+    async def approve_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+    ) -> Attendance:
+        """Approve an overtime / missed-checkout request (Admin & Super Admin only)."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can approve overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only approve overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        record.overtime_status = "APPROVED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = None
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if record.check_out_time and sched_checkout_dt and record.check_out_time > sched_checkout_dt:
+            record.overtime_hours = round(
+                (record.check_out_time - sched_checkout_dt).total_seconds() / 3600.0, 2
+            )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Approved",
+                message=f"Your overtime request for {record.date} has been approved by {admin_user.full_name}.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime approval notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_APPROVED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "APPROVED",
+                "overtime_hours": record.overtime_hours,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def reject_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+        reason: Optional[str] = None,
+    ) -> Attendance:
+        """Reject an overtime request; marks user as checked out on scheduled time with 0 overtime."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can reject overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only reject overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        clean_reason = reason.strip() if reason and reason.strip() else "Overtime not approved"
+        record.overtime_status = "REJECTED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = clean_reason
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if not sched_checkout_dt:
+            sched_checkout_dt = record.check_out_time or record.check_in_time
+        AttendanceService._finalize_on_time_checkout(
+            record,
+            sched_checkout_dt,
+            f"[Auto Check-Out] Overtime rejected ({clean_reason}); marked checked out on scheduled time.",
+        )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Rejected",
+                message=f"Your overtime request for {record.date} was rejected by {admin_user.full_name}. Marked checked out on time with no overtime.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime rejection notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_REJECTED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "REJECTED",
+                "overtime_hours": 0.0,
             },
         )
         return record
@@ -1065,9 +1877,11 @@ class AttendanceService:
                 detail="Attendance record not found.",
             )
 
+        was_checkout = bool(record.checkout_requires_approval and record.check_out_time)
         now_utc = datetime.now(timezone.utc)
         record.approval_status = "APPROVED"
         record.requires_approval = False
+        record.checkout_requires_approval = False
         record.approved_by_id = admin_user.id
         record.approved_at = now_utc
         record.updated_at = now_utc
@@ -1078,11 +1892,12 @@ class AttendanceService:
         # Notify the user
         try:
             from app.services.notification_service import NotificationService
+            punch_label = "check-out" if was_checkout else "check-in"
             await NotificationService.create(
                 session=session,
                 user_id=record.user_id,
-                title="Check-in Approved",
-                message=f"Your off-network check-in for {record.date} has been approved by {admin_user.full_name}.",
+                title="Check-out Approved" if was_checkout else "Check-in Approved",
+                message=f"Your off-network {punch_label} for {record.date} has been approved by {admin_user.full_name}.",
                 notification_type="CHECKIN_APPROVAL_DECIDED",
                 link="/attendance",
             )
@@ -1098,6 +1913,291 @@ class AttendanceService:
                 "date": record.date,
                 "approval_status": "APPROVED",
                 "approved_by": admin_user.full_name,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def process_missed_checkouts(
+        session: AsyncSession,
+        now_local: Optional[datetime] = None,
+    ) -> dict:
+        """
+        1. Midnight auto-checkout: Any unclosed attendance from a previous date (date < today)
+           is automatically checked out at its scheduled checkout time with 0 overtime.
+        2. Missed-checkout overtime request: Any active attendance for today past its scheduled
+           checkout time with overtime_status == 'NONE' generates a PENDING overtime request
+           assigned to Admins and Super Admins.
+        """
+        local_now = now_local or datetime.now().astimezone()
+        today_str = local_now.strftime("%Y-%m-%d")
+        now_utc = local_now.astimezone(timezone.utc)
+
+        auto_closed_count = 0
+        overtime_requested_count = 0
+
+        # 1. Midnight auto-checkout for previous days still open
+        past_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.check_out_time.is_(None),
+                Attendance.date < today_str,
+            )
+        )
+        past_records = (await session.execute(past_stmt)).scalars().all()
+        for att in past_records:
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, att.user, tzinfo=local_now.tzinfo)
+            if not sched_dt:
+                sched_dt = att.check_in_time
+            AttendanceService._finalize_on_time_checkout(
+                att,
+                sched_dt,
+                "[Auto Check-Out] Missed check-out before midnight; marked checked out on time with no overtime.",
+            )
+            if att.overtime_status in ("NONE", "PENDING"):
+                att.overtime_status = "AUTO_CLOSED"
+                att.overtime_rejection_reason = "Missed check-out before 12:00 AM midnight; no overtime granted."
+            att.updated_at = now_utc
+            auto_closed_count += 1
+
+        # 2. Today's active attendances past scheduled checkout time
+        today_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.date == today_str,
+                Attendance.check_in_time.isnot(None),
+                Attendance.check_out_time.is_(None),
+                Attendance.overtime_status == "NONE",
+            )
+        )
+        today_records = (await session.execute(today_stmt)).scalars().all()
+        pending_to_notify = []
+        for att in today_records:
+            u = att.user
+            if not u:
+                continue
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, u, tzinfo=local_now.tzinfo)
+            if sched_dt and now_utc >= sched_dt:
+                att.overtime_status = "PENDING"
+                att.overtime_requested_at = now_utc
+                att.updated_at = now_utc
+                sched_out_str = att.schedule_check_out or (
+                    u.check_out_time or (u.schedule.check_out_time if u.schedule else "")
+                ) or ""
+                pending_to_notify.append((u, att, sched_out_str))
+                overtime_requested_count += 1
+
+        if auto_closed_count > 0 or overtime_requested_count > 0:
+            await session.commit()
+
+        for u, att, sched_out_str in pending_to_notify:
+            await AttendanceService._dispatch_overtime_notifications(
+                session=session,
+                user=u,
+                record=att,
+                sched_out_str=sched_out_str,
+            )
+
+        return {
+            "auto_closed": auto_closed_count,
+            "overtime_requested": overtime_requested_count,
+        }
+
+    @staticmethod
+    async def list_pending_overtime_approvals(
+        session: AsyncSession,
+        current_user: User,
+        branch: Optional[str] = None,
+    ) -> List[Attendance]:
+        """List all attendance records with PENDING overtime / auto-checkout requests (Admin & Super Admin only)."""
+        if current_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can view overtime approval requests.",
+            )
+
+        user_alias = aliased(User)
+        stmt = (
+            select(Attendance)
+            .join(user_alias, Attendance.user_id == user_alias.id)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.overtime_status == "PENDING")
+            .order_by(desc(Attendance.overtime_requested_at), desc(Attendance.check_in_time))
+        )
+
+        if current_user.role == Role.ADMIN and current_user.branch and current_user.branch.strip():
+            admin_branch_clean = current_user.branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == admin_branch_clean)
+
+        if branch and branch.strip() and branch.strip().upper() != "ALL":
+            b_clean = branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == b_clean)
+
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    @staticmethod
+    async def approve_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+    ) -> Attendance:
+        """Approve an overtime / missed-checkout request (Admin & Super Admin only)."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can approve overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only approve overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        record.overtime_status = "APPROVED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = None
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if record.check_out_time and sched_checkout_dt and record.check_out_time > sched_checkout_dt:
+            record.overtime_hours = round(
+                (record.check_out_time - sched_checkout_dt).total_seconds() / 3600.0, 2
+            )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Approved",
+                message=f"Your overtime request for {record.date} has been approved by {admin_user.full_name}.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime approval notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_APPROVED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "APPROVED",
+                "overtime_hours": record.overtime_hours,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def reject_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+        reason: Optional[str] = None,
+    ) -> Attendance:
+        """Reject an overtime request; marks user as checked out on scheduled time with 0 overtime."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can reject overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only reject overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        clean_reason = reason.strip() if reason and reason.strip() else "Overtime not approved"
+        record.overtime_status = "REJECTED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = clean_reason
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if not sched_checkout_dt:
+            sched_checkout_dt = record.check_out_time or record.check_in_time
+        AttendanceService._finalize_on_time_checkout(
+            record,
+            sched_checkout_dt,
+            f"[Auto Check-Out] Overtime rejected ({clean_reason}); marked checked out on scheduled time.",
+        )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Rejected",
+                message=f"Your overtime request for {record.date} was rejected by {admin_user.full_name}. Marked checked out on time with no overtime.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime rejection notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_REJECTED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "REJECTED",
+                "overtime_hours": 0.0,
             },
         )
         return record
@@ -1128,10 +2228,12 @@ class AttendanceService:
                 detail="Attendance record not found.",
             )
 
+        was_checkout = bool(record.checkout_requires_approval and record.check_out_time)
         now_utc = datetime.now(timezone.utc)
         clean_reason = reason.strip() if reason and reason.strip() else "Off-network location not verified"
         record.approval_status = "REJECTED"
         record.requires_approval = False
+        record.checkout_requires_approval = False
         record.rejection_reason = clean_reason
         record.approved_by_id = admin_user.id
         record.approved_at = now_utc
@@ -1143,11 +2245,12 @@ class AttendanceService:
         # Notify the user
         try:
             from app.services.notification_service import NotificationService
+            punch_label = "check-out" if was_checkout else "check-in"
             await NotificationService.create(
                 session=session,
                 user_id=record.user_id,
-                title="Check-in Rejected",
-                message=f"Your off-network check-in for {record.date} was rejected by {admin_user.full_name}. Reason: {clean_reason}",
+                title="Check-out Rejected" if was_checkout else "Check-in Rejected",
+                message=f"Your off-network {punch_label} for {record.date} was rejected by {admin_user.full_name}. Reason: {clean_reason}",
                 notification_type="CHECKIN_APPROVAL_DECIDED",
                 link="/attendance",
             )
@@ -1164,6 +2267,291 @@ class AttendanceService:
                 "approval_status": "REJECTED",
                 "rejection_reason": clean_reason,
                 "approved_by": admin_user.full_name,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def process_missed_checkouts(
+        session: AsyncSession,
+        now_local: Optional[datetime] = None,
+    ) -> dict:
+        """
+        1. Midnight auto-checkout: Any unclosed attendance from a previous date (date < today)
+           is automatically checked out at its scheduled checkout time with 0 overtime.
+        2. Missed-checkout overtime request: Any active attendance for today past its scheduled
+           checkout time with overtime_status == 'NONE' generates a PENDING overtime request
+           assigned to Admins and Super Admins.
+        """
+        local_now = now_local or datetime.now().astimezone()
+        today_str = local_now.strftime("%Y-%m-%d")
+        now_utc = local_now.astimezone(timezone.utc)
+
+        auto_closed_count = 0
+        overtime_requested_count = 0
+
+        # 1. Midnight auto-checkout for previous days still open
+        past_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.check_out_time.is_(None),
+                Attendance.date < today_str,
+            )
+        )
+        past_records = (await session.execute(past_stmt)).scalars().all()
+        for att in past_records:
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, att.user, tzinfo=local_now.tzinfo)
+            if not sched_dt:
+                sched_dt = att.check_in_time
+            AttendanceService._finalize_on_time_checkout(
+                att,
+                sched_dt,
+                "[Auto Check-Out] Missed check-out before midnight; marked checked out on time with no overtime.",
+            )
+            if att.overtime_status in ("NONE", "PENDING"):
+                att.overtime_status = "AUTO_CLOSED"
+                att.overtime_rejection_reason = "Missed check-out before 12:00 AM midnight; no overtime granted."
+            att.updated_at = now_utc
+            auto_closed_count += 1
+
+        # 2. Today's active attendances past scheduled checkout time
+        today_stmt = (
+            select(Attendance)
+            .options(selectinload(Attendance.user).selectinload(User.schedule))
+            .where(
+                Attendance.date == today_str,
+                Attendance.check_in_time.isnot(None),
+                Attendance.check_out_time.is_(None),
+                Attendance.overtime_status == "NONE",
+            )
+        )
+        today_records = (await session.execute(today_stmt)).scalars().all()
+        pending_to_notify = []
+        for att in today_records:
+            u = att.user
+            if not u:
+                continue
+            sched_dt = AttendanceService._get_scheduled_checkout_dt(att, u, tzinfo=local_now.tzinfo)
+            if sched_dt and now_utc >= sched_dt:
+                att.overtime_status = "PENDING"
+                att.overtime_requested_at = now_utc
+                att.updated_at = now_utc
+                sched_out_str = att.schedule_check_out or (
+                    u.check_out_time or (u.schedule.check_out_time if u.schedule else "")
+                ) or ""
+                pending_to_notify.append((u, att, sched_out_str))
+                overtime_requested_count += 1
+
+        if auto_closed_count > 0 or overtime_requested_count > 0:
+            await session.commit()
+
+        for u, att, sched_out_str in pending_to_notify:
+            await AttendanceService._dispatch_overtime_notifications(
+                session=session,
+                user=u,
+                record=att,
+                sched_out_str=sched_out_str,
+            )
+
+        return {
+            "auto_closed": auto_closed_count,
+            "overtime_requested": overtime_requested_count,
+        }
+
+    @staticmethod
+    async def list_pending_overtime_approvals(
+        session: AsyncSession,
+        current_user: User,
+        branch: Optional[str] = None,
+    ) -> List[Attendance]:
+        """List all attendance records with PENDING overtime / auto-checkout requests (Admin & Super Admin only)."""
+        if current_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can view overtime approval requests.",
+            )
+
+        user_alias = aliased(User)
+        stmt = (
+            select(Attendance)
+            .join(user_alias, Attendance.user_id == user_alias.id)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.overtime_status == "PENDING")
+            .order_by(desc(Attendance.overtime_requested_at), desc(Attendance.check_in_time))
+        )
+
+        if current_user.role == Role.ADMIN and current_user.branch and current_user.branch.strip():
+            admin_branch_clean = current_user.branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == admin_branch_clean)
+
+        if branch and branch.strip() and branch.strip().upper() != "ALL":
+            b_clean = branch.strip().lower()
+            stmt = stmt.where(func.lower(func.trim(user_alias.branch)) == b_clean)
+
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    @staticmethod
+    async def approve_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+    ) -> Attendance:
+        """Approve an overtime / missed-checkout request (Admin & Super Admin only)."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can approve overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only approve overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        record.overtime_status = "APPROVED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = None
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if record.check_out_time and sched_checkout_dt and record.check_out_time > sched_checkout_dt:
+            record.overtime_hours = round(
+                (record.check_out_time - sched_checkout_dt).total_seconds() / 3600.0, 2
+            )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Approved",
+                message=f"Your overtime request for {record.date} has been approved by {admin_user.full_name}.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime approval notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_APPROVED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "APPROVED",
+                "overtime_hours": record.overtime_hours,
+            },
+        )
+        return record
+
+    @staticmethod
+    async def reject_overtime(
+        session: AsyncSession,
+        attendance_id: uuid.UUID,
+        admin_user: User,
+        reason: Optional[str] = None,
+    ) -> Attendance:
+        """Reject an overtime request; marks user as checked out on scheduled time with 0 overtime."""
+        if admin_user.role not in [Role.SUPER_ADMIN, Role.ADMIN]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can reject overtime requests.",
+            )
+
+        stmt = (
+            select(Attendance)
+            .options(
+                selectinload(Attendance.user).selectinload(User.schedule),
+                selectinload(Attendance.approved_by),
+            )
+            .where(Attendance.id == attendance_id)
+        )
+        record = (await session.execute(stmt)).scalar_one_or_none()
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Attendance record not found.",
+            )
+
+        if admin_user.role == Role.ADMIN and admin_user.branch and admin_user.branch.strip():
+            target_branch = (record.user.branch or "").strip().lower() if record.user else ""
+            if target_branch != admin_user.branch.strip().lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Admins can only reject overtime for users in their branch ('{admin_user.branch}').",
+                )
+
+        now_utc = datetime.now(timezone.utc)
+        clean_reason = reason.strip() if reason and reason.strip() else "Overtime not approved"
+        record.overtime_status = "REJECTED"
+        record.overtime_approved_by_id = admin_user.id
+        record.overtime_approved_at = now_utc
+        record.overtime_rejection_reason = clean_reason
+
+        sched_checkout_dt = AttendanceService._get_scheduled_checkout_dt(record, record.user)
+        if not sched_checkout_dt:
+            sched_checkout_dt = record.check_out_time or record.check_in_time
+        AttendanceService._finalize_on_time_checkout(
+            record,
+            sched_checkout_dt,
+            f"[Auto Check-Out] Overtime rejected ({clean_reason}); marked checked out on scheduled time.",
+        )
+
+        record.updated_at = now_utc
+        await session.commit()
+        await session.refresh(record)
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService.create(
+                session=session,
+                user_id=record.user_id,
+                title="Overtime Rejected",
+                message=f"Your overtime request for {record.date} was rejected by {admin_user.full_name}. Marked checked out on time with no overtime.",
+                notification_type="OVERTIME_APPROVAL_DECIDED",
+                link="/attendance",
+            )
+        except Exception as ex:
+            logger.error(f"Failed to create overtime rejection notification: {ex}")
+
+        await broadcaster.broadcast(
+            "ATTENDANCE_UPDATED",
+            {
+                "action": "OVERTIME_REJECTED",
+                "attendance_id": str(record.id),
+                "user_id": str(record.user_id),
+                "date": record.date,
+                "overtime_status": "REJECTED",
+                "overtime_hours": 0.0,
             },
         )
         return record

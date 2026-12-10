@@ -85,6 +85,7 @@ class UserUpdate(BaseModel):
 
 class UserLeaveUpdate(BaseModel):
     is_on_leave: bool
+    is_paid_leave: bool = False
     leave_date: Optional[str] = None
     leave_reason: Optional[str] = None
 

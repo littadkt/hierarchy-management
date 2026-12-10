@@ -485,14 +485,14 @@ class UserService:
                 detail="User not found",
             )
 
-        # Cannot mark self on leave
-        if operator.id == target.id:
+        # Super Admin cannot mark self on leave; Admins can mark Admins (including self) & subordinates in their branch
+        if operator.id == target.id and operator.role != Role.ADMIN:
             raise HierarchyPermissionError("You cannot mark yourself on leave. This provision is for managing users under you.")
 
-        # Admin cannot mark Super Admin or other Admins on leave (only users under them: In-Charge, Team Leader, Staff)
+        # Admin cannot mark Super Admin on leave, and must stay within their branch
         if operator.role == Role.ADMIN:
-            if target.role in [Role.SUPER_ADMIN, Role.ADMIN]:
-                raise HierarchyPermissionError("Admins can only mark users under them in the hierarchy (In-Charge, Team Leader, Staff) on leave.")
+            if target.role == Role.SUPER_ADMIN:
+                raise HierarchyPermissionError("Admins cannot mark Super Admin accounts on leave.")
             if operator.branch and target.branch and target.branch.strip().lower() != operator.branch.strip().lower():
                 raise HierarchyPermissionError(f"Admins can only manage leave for users under their branch ('{operator.branch}').")
 
@@ -502,7 +502,8 @@ class UserService:
         target.is_on_leave = payload.is_on_leave
         if payload.is_on_leave:
             target.leave_date = payload.leave_date or today_str
-            target.leave_reason = payload.leave_reason or "Marked on leave"
+            default_reason = "Marked on paid leave" if payload.is_paid_leave else "Marked on leave"
+            target.leave_reason = payload.leave_reason or default_reason
         else:
             target.leave_date = None
             target.leave_reason = None
@@ -516,23 +517,25 @@ class UserService:
         att = (await session.execute(att_stmt)).scalar_one_or_none()
 
         if payload.is_on_leave:
+            leave_status = AttendanceStatus.PAID_LEAVE if payload.is_paid_leave else AttendanceStatus.ON_LEAVE
+            note_prefix = "[PAID LEAVE]" if payload.is_paid_leave else "[ON LEAVE]"
             if not att:
                 att = Attendance(
                     user_id=target.id,
                     date=target_date,
                     check_in_time=datetime.now(timezone.utc),
-                    status=AttendanceStatus.ON_LEAVE,
-                    check_in_note=f"[ON LEAVE] {target.leave_reason}",
+                    status=leave_status,
+                    check_in_note=f"{note_prefix} {target.leave_reason}",
                 )
                 session.add(att)
             else:
-                att.status = AttendanceStatus.ON_LEAVE
-                att.check_in_note = f"[ON LEAVE] {target.leave_reason}"
+                att.status = leave_status
+                att.check_in_note = f"{note_prefix} {target.leave_reason}"
 
             # Clean up any recurring tasks scheduled on leave date
             await UserService.cleanup_pending_recurring_tasks_on_leave(session, target.id, target_date)
         else:
-            if att and att.status == AttendanceStatus.ON_LEAVE:
+            if att and att.status in (AttendanceStatus.ON_LEAVE, AttendanceStatus.PAID_LEAVE):
                 await session.delete(att)
 
         await session.commit()

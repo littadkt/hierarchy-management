@@ -36,9 +36,10 @@ export const AttendanceQuickButton: React.FC = () => {
   const [note, setNote] = useState("");
   const [mounted, setMounted] = useState(false);
 
-  // Off-network check-in alert dialog
+  // Off-network check-in/check-out alert dialog
   const [offNetworkAlert, setOffNetworkAlert] = useState<{
     isOpen: boolean;
+    punchType?: "CHECK_IN" | "CHECK_OUT";
     latitude?: number | null;
     longitude?: number | null;
     accuracy?: number | null;
@@ -130,6 +131,7 @@ export const AttendanceQuickButton: React.FC = () => {
         if (res.approval_status === "PENDING" || res.requires_approval) {
           setOffNetworkAlert({
             isOpen: true,
+            punchType: "CHECK_IN",
             latitude: res.latitude ?? coords.latitude,
             longitude: res.longitude ?? coords.longitude,
             accuracy: res.accuracy ?? coords.accuracy,
@@ -137,9 +139,26 @@ export const AttendanceQuickButton: React.FC = () => {
           });
         }
       } else {
-        await attendanceApi.checkOut(note.trim() || undefined);
+        const coords = await getBrowserLocation();
+        const res = await attendanceApi.checkOut({
+          note: note.trim() || undefined,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy: coords.accuracy,
+        });
         setModalType(null);
         setNote("");
+
+        if (res.checkout_requires_approval || res.approval_status === "PENDING" || res.requires_approval) {
+          setOffNetworkAlert({
+            isOpen: true,
+            punchType: "CHECK_OUT",
+            latitude: res.check_out_latitude ?? coords.latitude,
+            longitude: res.check_out_longitude ?? coords.longitude,
+            accuracy: res.check_out_accuracy ?? coords.accuracy,
+            ipAddress: res.check_out_ip_address ?? res.ip_address,
+          });
+        }
       }
       await fetchStatus();
     } catch (err) {
@@ -368,7 +387,9 @@ export const AttendanceQuickButton: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">
-                    Off-Network Check-In Recorded
+                    {offNetworkAlert.punchType === "CHECK_OUT"
+                      ? "Off-Network Check-Out Recorded"
+                      : "Off-Network Check-In Recorded"}
                   </h3>
                   <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold">
                     Submitted for Higher-Level Approval
@@ -391,7 +412,9 @@ export const AttendanceQuickButton: React.FC = () => {
                   <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
                   Outside Office Network Detected
                 </p>
-                You have punched in from outside the designated office Wi-Fi network. Your attendance request has been forwarded to your supervisor / administrators for review and approval.
+                {offNetworkAlert.punchType === "CHECK_OUT"
+                  ? "You have punched out from outside the designated office Wi-Fi network. Your check-out request has been forwarded to your supervisor / administrators for review and approval."
+                  : "You have punched in from outside the designated office Wi-Fi network. Your attendance request has been forwarded to your supervisor / administrators for review and approval."}
               </div>
 
               {/* Captured verification parameters */}

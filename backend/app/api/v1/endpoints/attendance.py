@@ -110,6 +110,38 @@ async def reject_checkin(
     return await AttendanceService.reject_check_in(session, id, current_user, reason)
 
 
+@router.get("/pending-overtime", response_model=List[AttendanceOut])
+async def get_pending_overtime_approvals(
+    branch: Optional[str] = Query(None, description="Filter overtime approvals by branch"),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """List all pending overtime / missed-checkout requests (Admins & Super Admins)"""
+    return await AttendanceService.list_pending_overtime_approvals(session, current_user, branch)
+
+
+@router.post("/{id}/overtime/approve", response_model=AttendanceOut)
+async def approve_overtime(
+    id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Approve an overtime request so hours past scheduled checkout count as overtime"""
+    return await AttendanceService.approve_overtime(session, id, current_user)
+
+
+@router.post("/{id}/overtime/reject", response_model=AttendanceOut)
+async def reject_overtime(
+    id: uuid.UUID,
+    payload: Optional[CheckInApprovalDecision] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Reject an overtime request; marks user checked out on scheduled time with no overtime"""
+    reason = payload.reason if payload else None
+    return await AttendanceService.reject_overtime(session, id, current_user, reason)
+
+
 @router.post("/check-out", response_model=AttendanceOut)
 async def check_out(
     request: Request,
@@ -120,11 +152,19 @@ async def check_out(
     """Record user check-out for today and calculate worked hours"""
     ip_addr = get_client_ip(request)
     note = payload.note if payload else None
+    lat = payload.latitude if payload else None
+    lng = payload.longitude if payload else None
+    acc = payload.accuracy if payload else None
+    ssid = payload.wifi_ssid if payload else None
     return await AttendanceService.check_out(
         session=session,
         user=current_user,
         note=note,
         ip_address=ip_addr,
+        latitude=lat,
+        longitude=lng,
+        accuracy=acc,
+        wifi_ssid=ssid,
     )
 
 

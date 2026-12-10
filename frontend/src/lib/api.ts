@@ -29,6 +29,7 @@ import {
   TaskStatus,
   User,
   UserBrief,
+  WagesSchedule,
   WholesaleCustomer,
   WholesaleOrder,
   WholesaleOrderStatus,
@@ -238,6 +239,7 @@ export const usersApi = {
     id: string,
     payload: {
       is_on_leave: boolean;
+      is_paid_leave?: boolean;
       leave_date?: string | null;
       leave_reason?: string | null;
     }
@@ -1090,8 +1092,32 @@ export const attendanceApi = {
     const response = await api.post(`/attendance/${id}/reject`, { reason });
     return response.data;
   },
-  checkOut: async (note?: string): Promise<AttendanceRecord> => {
-    const response = await api.post("/attendance/check-out", { note });
+  getPendingOvertimeApprovals: async (params?: { branch?: string }): Promise<AttendanceRecord[]> => {
+    const response = await api.get("/attendance/pending-overtime", { params });
+    return response.data;
+  },
+  approveOvertime: async (id: string): Promise<AttendanceRecord> => {
+    const response = await api.post(`/attendance/${id}/overtime/approve`);
+    return response.data;
+  },
+  rejectOvertime: async (id: string, reason?: string): Promise<AttendanceRecord> => {
+    const response = await api.post(`/attendance/${id}/overtime/reject`, { reason });
+    return response.data;
+  },
+  checkOut: async (
+    payload?:
+      | {
+          note?: string;
+          latitude?: number | null;
+          longitude?: number | null;
+          accuracy?: number | null;
+          wifi_ssid?: string | null;
+          client_ip?: string | null;
+        }
+      | string
+  ): Promise<AttendanceRecord> => {
+    const body = typeof payload === "string" ? { note: payload } : payload || {};
+    const response = await api.post("/attendance/check-out", body);
     return response.data;
   },
   getMyHistory: async (params?: {
@@ -1134,6 +1160,33 @@ export const attendanceApi = {
     const response = await api.get("/attendance/buffer-status", {
       params: userId ? { user_id: userId } : undefined,
     });
+    return response.data;
+  },
+};
+
+export const leaveRequestsApi = {
+  create: async (payload: {
+    leave_date: string;
+    description: string;
+    is_paid_leave?: boolean;
+  }) => {
+    const response = await api.post("/leave-requests", payload);
+    return response.data;
+  },
+  getMy: async () => {
+    const response = await api.get("/leave-requests/my");
+    return response.data;
+  },
+  getPending: async (params?: { branch?: string }) => {
+    const response = await api.get("/leave-requests/pending", { params });
+    return response.data;
+  },
+  approve: async (id: string) => {
+    const response = await api.post(`/leave-requests/${id}/approve`);
+    return response.data;
+  },
+  reject: async (id: string, reason?: string) => {
+    const response = await api.post(`/leave-requests/${id}/reject`, { reason });
     return response.data;
   },
 };
@@ -1193,6 +1246,40 @@ export const salarySchedulesApi = {
   },
   delete: async (id: string): Promise<void> => {
     await api.delete(`/salary-schedules/${id}`);
+  },
+};
+
+export const wagesSchedulesApi = {
+  list: async (): Promise<WagesSchedule[]> => {
+    const response = await api.get("/wages-schedules");
+    return response.data;
+  },
+  create: async (data: {
+    name: string;
+    daily_wage: number;
+    daily_working_hours?: number;
+    overtime_rate_multiplier?: number;
+    description?: string | null;
+  }): Promise<WagesSchedule> => {
+    const response = await api.post("/wages-schedules", data);
+    return response.data;
+  },
+  update: async (
+    id: string,
+    data: {
+      name?: string;
+      daily_wage?: number;
+      daily_working_hours?: number;
+      overtime_rate_multiplier?: number;
+      description?: string | null;
+      is_active?: boolean;
+    }
+  ): Promise<WagesSchedule> => {
+    const response = await api.put(`/wages-schedules/${id}`, data);
+    return response.data;
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/wages-schedules/${id}`);
   },
 };
 

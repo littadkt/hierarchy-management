@@ -61,6 +61,8 @@ async def check_checkout_reminders():
             from app.services.notification_service import NotificationService
             from app.services.attendance_service import AttendanceService
 
+            await AttendanceService.process_missed_checkouts(session)
+
             today = AttendanceService.get_today_date_str()
             # Active attendances for today where user hasn't checked out yet
             stmt = (

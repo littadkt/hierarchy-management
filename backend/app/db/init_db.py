@@ -192,7 +192,7 @@ async def init_models() -> None:
             INSERT INTO salary_schedules (id, name, monthly_basic_salary, monthly_working_days, daily_working_hours, overtime_rate_multiplier, description, is_active, created_at, updated_at)
             VALUES
                 ('b0000000-0000-0000-0000-000000000001', 'General Full-Time (10K / 26d / 9h / 1.25x)', 10000.0, 26.0, 9.0, 1.25, 'Standard monthly salary schedule: 10,000 basic, 26 days, 9 hrs/day, 1.25x overtime rate', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ON CONFLICT (name) DO NOTHING;
+            ON CONFLICT DO NOTHING;
             """)
         )
         await conn.execute(
@@ -354,6 +354,89 @@ async def init_models() -> None:
         )
         await conn.execute(
             text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS wifi_ssid VARCHAR(100);")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS checkout_requires_approval BOOLEAN DEFAULT FALSE NOT NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_out_ip_address VARCHAR(100);")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_out_latitude DOUBLE PRECISION;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_out_longitude DOUBLE PRECISION;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_out_accuracy DOUBLE PRECISION;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_out_wifi_ssid VARCHAR(100);")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_status VARCHAR(30) DEFAULT 'NONE' NOT NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_hours DOUBLE PRECISION DEFAULT 0.0 NOT NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_requested_at TIMESTAMP WITH TIME ZONE;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_approved_by_id UUID REFERENCES users(id) ON DELETE SET NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_approved_at TIMESTAMP WITH TIME ZONE;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_rejection_reason VARCHAR(255);")
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_attendance_records_overtime_status ON attendance_records (overtime_status);")
+        )
+        await conn.execute(
+            text("""
+            CREATE TABLE IF NOT EXISTS leave_requests (
+                id UUID PRIMARY KEY,
+                user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                leave_date VARCHAR(10) NOT NULL,
+                description VARCHAR(500) NOT NULL,
+                is_paid_leave BOOLEAN NOT NULL DEFAULT FALSE,
+                status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+                reviewed_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
+                reviewed_at TIMESTAMP WITH TIME ZONE,
+                rejection_reason VARCHAR(255),
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            """)
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_leave_requests_user_id ON leave_requests (user_id);")
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_leave_requests_leave_date ON leave_requests (leave_date);")
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_leave_requests_status ON leave_requests (status);")
+        )
+        await conn.execute(
+            text("""
+            CREATE TABLE IF NOT EXISTS wages_schedules (
+                id UUID PRIMARY KEY,
+                name VARCHAR(100) UNIQUE NOT NULL,
+                daily_wage FLOAT NOT NULL DEFAULT 500.0,
+                daily_working_hours FLOAT NOT NULL DEFAULT 9.0,
+                overtime_rate_multiplier FLOAT NOT NULL DEFAULT 1.25,
+                description VARCHAR(255),
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            """)
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_wages_schedules_name ON wages_schedules (name);")
         )
         await conn.execute(
             text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS approved_by_id UUID REFERENCES users(id) ON DELETE SET NULL;")

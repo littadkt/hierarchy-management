@@ -38,17 +38,15 @@ export default function HierarchyPage() {
   const [leaveModalUser, setLeaveModalUser] = useState<any | null>(null);
   const [leaveDate, setLeaveDate] = useState("");
   const [leaveReason, setLeaveReason] = useState("");
+  const [isPaidLeave, setIsPaidLeave] = useState(false);
   const [savingLeave, setSavingLeave] = useState(false);
 
   // Check if current user has provision to manage leave for target user
   const canManageLeave = (target: { id: string; role: Role; branch?: string | null }) => {
     if (!user) return false;
-    if (target.id === user.id) return false;
-    if (user.role === "SUPER_ADMIN") return true;
+    if (user.role === "SUPER_ADMIN") return target.id !== user.id;
     if (user.role === "ADMIN") {
-      // Admins can manage leave for users under them: IN_CHARGE, TEAM_LEADER, STAFF
-      const isUnderAdmin = ["IN_CHARGE", "TEAM_LEADER", "STAFF"].includes(target.role);
-      if (!isUnderAdmin) return false;
+      if (target.role === "SUPER_ADMIN") return false;
       if (user.branch && target.branch && user.branch.toLowerCase() !== target.branch.toLowerCase()) {
         return false;
       }
@@ -57,14 +55,15 @@ export default function HierarchyPage() {
     return false;
   };
 
-  const handleOpenLeaveModal = (target: any) => {
+  const handleOpenLeaveModal = (target: any, paid = false) => {
     setLeaveModalUser(target);
+    setIsPaidLeave(paid);
     const today = new Date().toISOString().split("T")[0];
     setLeaveDate(target.leave_date || today);
     setLeaveReason(target.leave_reason || "");
   };
 
-  const handleToggleLeave = async (target: any) => {
+  const handleToggleLeave = async (target: any, paid = false) => {
     if (target.is_on_leave) {
       const ok = await confirm({
         title: "Remove Leave Status?",
@@ -83,7 +82,7 @@ export default function HierarchyPage() {
         });
       }
     } else {
-      handleOpenLeaveModal(target);
+      handleOpenLeaveModal(target, paid);
     }
   };
 
@@ -94,6 +93,7 @@ export default function HierarchyPage() {
     try {
       await usersApi.setLeave(leaveModalUser.id, {
         is_on_leave: true,
+        is_paid_leave: isPaidLeave,
         leave_date: leaveDate || undefined,
         leave_reason: leaveReason || undefined,
       });
@@ -328,21 +328,34 @@ export default function HierarchyPage() {
                             </div>
                           </div>
 
-                          {/* Mark Leave Provision for Admins & Super Admins */}
+                          {/* Mark Leave & Paid Leave Provision for Admins & Super Admins */}
                           {canManageLeave(member) && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleLeave(member)}
-                              className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-colors cursor-pointer shrink-0 ${
-                                member.is_on_leave
-                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200"
-                                  : "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                              }`}
-                              title={member.is_on_leave ? "Click to remove leave status" : "Mark user as on leave"}
-                            >
-                              <Coffee className="w-3.5 h-3.5" />
-                              <span>{member.is_on_leave ? "On Leave" : "Mark Leave"}</span>
-                            </button>
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLeave(member, false)}
+                                className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                                  member.is_on_leave
+                                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200"
+                                    : "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                                }`}
+                                title={member.is_on_leave ? "Click to remove leave status" : "Mark user as on leave"}
+                              >
+                                <Coffee className="w-3.5 h-3.5" />
+                                <span>{member.is_on_leave ? "On Leave" : "Mark Leave"}</span>
+                              </button>
+                              {!member.is_on_leave && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleLeave(member, true)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-colors cursor-pointer shrink-0 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                                  title="Mark user as on paid leave (counted in salary)"
+                                >
+                                  <Coffee className="w-3.5 h-3.5" />
+                                  <span>Paid Leave</span>
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
 
@@ -531,9 +544,13 @@ export default function HierarchyPage() {
                   <button
                     type="submit"
                     disabled={savingLeave}
-                    className="px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white rounded-xl shadow-md shadow-amber-600/20 transition disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                    className={`px-4 py-2 text-xs font-bold text-white rounded-xl shadow-md transition disabled:opacity-50 flex items-center gap-1.5 cursor-pointer ${
+                      isPaidLeave
+                        ? "bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20"
+                        : "bg-amber-600 hover:bg-amber-500 shadow-amber-600/20"
+                    }`}
                   >
-                    {savingLeave ? "Saving..." : "Confirm Leave"}
+                    {savingLeave ? "Saving..." : isPaidLeave ? "Confirm Paid Leave" : "Confirm Leave"}
                   </button>
                 </div>
               </form>
@@ -550,7 +567,7 @@ const TreeNode: React.FC<{
   node: any;
   level: number;
   canManageLeave: (node: any) => boolean;
-  onToggleLeave: (node: any) => void;
+  onToggleLeave: (node: any, isPaid?: boolean) => void;
   viewerRole?: Role;
 }> = ({ node, level, canManageLeave, onToggleLeave, viewerRole }) => {
   const [expanded, setExpanded] = useState(true);
@@ -609,19 +626,32 @@ const TreeNode: React.FC<{
           )}
 
           {canManageLeave(node) && (
-            <button
-              type="button"
-              onClick={() => onToggleLeave(node)}
-              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${
-                node.is_on_leave
-                  ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200"
-                  : "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-              }`}
-              title={node.is_on_leave ? "Click to remove leave status" : "Mark user as on leave"}
-            >
-              <Coffee className="w-3 h-3" />
-              <span>{node.is_on_leave ? "On Leave" : "Mark Leave"}</span>
-            </button>
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                onClick={() => onToggleLeave(node, false)}
+                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${
+                  node.is_on_leave
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200"
+                    : "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                }`}
+                title={node.is_on_leave ? "Click to remove leave status" : "Mark user as on leave"}
+              >
+                <Coffee className="w-3 h-3" />
+                <span>{node.is_on_leave ? "On Leave" : "Mark Leave"}</span>
+              </button>
+              {!node.is_on_leave && (
+                <button
+                  type="button"
+                  onClick={() => onToggleLeave(node, true)}
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-lg transition-colors cursor-pointer bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                  title="Mark user as on paid leave (counted in salary)"
+                >
+                  <Coffee className="w-3 h-3" />
+                  <span>Paid Leave</span>
+                </button>
+              )}
+            </div>
           )}
 
           <span className="px-2 py-0.5 rounded font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800">

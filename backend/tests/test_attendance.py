@@ -409,3 +409,195 @@ async def test_ip_matching_rules_unit():
     assert clean_ip_str("192.168.1.1:8080") == "192.168.1.1"
     assert clean_ip_str("[2001:db8::1]:443") == "2001:db8::1"
     assert clean_ip_str("::ffff:192.168.1.5") == "192.168.1.5"
+
+
+@pytest.mark.asyncio
+async def test_off_network_checkout_requires_approval_and_appears_in_approvals(async_client: AsyncClient):
+    await seed_data()
+
+    # Login as Staff 1
+    staff_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "staff1@example.com", "password": "Staff@123"},
+    )
+    assert staff_login.status_code == 200
+    staff_token = staff_login.json()["access_token"]
+    on_network_headers = {
+        "Authorization": f"Bearer {staff_token}",
+        "CF-Connecting-IP": "103.70.197.110",  # Office Public WAN IP
+    }
+    off_network_headers = {
+        "Authorization": f"Bearer {staff_token}",
+        "CF-Connecting-IP": "10.0.0.88",  # Off-network IP
+    }
+
+    # 1. On-network check-in -> no approval required
+    check_in_res = await async_client.post(
+        "/api/v1/attendance/check-in",
+        json={"note": "Morning office check-in"},
+        headers=on_network_headers,
+    )
+    assert check_in_res.status_code == 201
+    in_data = check_in_res.json()
+    assert in_data["requires_approval"] is False
+    assert in_data["approval_status"] == "APPROVED"
+
+    # 2. Off-network check-out with GPS -> requires approval + appears in pending-approvals
+    check_out_res = await async_client.post(
+        "/api/v1/attendance/check-out",
+        json={
+            "note": "Checked out from client site",
+            "latitude": 9.9312,
+            "longitude": 76.2673,
+            "accuracy": 12.5,
+        },
+        headers=off_network_headers,
+    )
+    assert check_out_res.status_code == 200, check_out_res.text
+    out_data = check_out_res.json()
+    assert out_data["checkout_requires_approval"] is True
+    assert out_data["requires_approval"] is True
+    assert out_data["approval_status"] == "PENDING"
+    assert out_data["check_out_latitude"] == 9.9312
+    assert out_data["check_out_longitude"] == 76.2673
+    assert out_data["check_out_ip_address"] == "10.0.0.88"
+
+    # 3. Super Admin sees it in /pending-approvals and can approve it
+    sa_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "superadmin@example.com", "password": "SuperAdmin@123"},
+    )
+    sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
+
+    pending_res = await async_client.get("/api/v1/attendance/pending-approvals", headers=sa_headers)
+    assert pending_res.status_code == 200
+    pending_ids = [r["id"] for r in pending_res.json()]
+    assert out_data["id"] in pending_ids
+
+    approve_res = await async_client.post(
+        f"/api/v1/attendance/{out_data['id']}/approve",
+        headers=sa_headers,
+    )
+    assert approve_res.status_code == 200
+    approved = approve_res.json()
+    assert approved["approval_status"] == "APPROVED"
+    assert approved["requires_approval"] is False
+    assert approved["checkout_requires_approval"] is False
+
+
+@pytest.mark.asyncio
+async def test_missed_checkout_overtime_approval_rejection_and_midnight_close(async_client: AsyncClient):
+    from datetime import datetime, timedelta
+    from sqlalchemy import select
+    from app.db.session import AsyncSessionLocal
+    from app.models.attendance import Attendance
+    from app.services.attendance_service import AttendanceService
+
+    await seed_data()
+
+    # 1. Login as Staff 1 (on-network) and Super Admin
+    staff_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "staff1@example.com", "password": "Staff@123"},
+    )
+    assert staff_login.status_code == 200
+    staff_headers = {
+        "Authorization": f"Bearer {staff_login.json()['access_token']}",
+        "CF-Connecting-IP": "103.70.197.110",
+    }
+    staff_id = staff_login.json()["user"]["id"]
+
+    sa_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "superadmin@example.com", "password": "SuperAdmin@123"},
+    )
+    sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
+
+    # Check in
+    in_res = await async_client.post(
+        "/api/v1/attendance/check-in",
+        json={"note": "Morning shift"},
+        headers=staff_headers,
+    )
+    assert in_res.status_code == 201
+    att_id = in_res.json()["id"]
+
+    # Set schedule_check_out to "09:00" and simulate current time 11:30 on att.date
+    async with AsyncSessionLocal() as session:
+        att = (await session.execute(select(Attendance).where(Attendance.id == att_id))).scalar_one()
+        att.schedule_check_out = "09:00"
+        await session.commit()
+        local_tz = datetime.now().astimezone().tzinfo
+        d = datetime.strptime(att.date, "%Y-%m-%d").date()
+        sim_now = datetime(d.year, d.month, d.day, 11, 30, 0, tzinfo=local_tz)
+        res = await AttendanceService.process_missed_checkouts(session, now_local=sim_now)
+        assert res["overtime_requested"] == 1
+
+    # Verify it appears in /pending-overtime for Super Admin
+    pending_ot = await async_client.get("/api/v1/attendance/pending-overtime", headers=sa_headers)
+    assert pending_ot.status_code == 200
+    assert any(r["id"] == att_id for r in pending_ot.json())
+
+    # Approve overtime
+    app_ot = await async_client.post(f"/api/v1/attendance/{att_id}/overtime/approve", headers=sa_headers)
+    assert app_ot.status_code == 200
+    assert app_ot.json()["overtime_status"] == "APPROVED"
+
+    # Now user checks out -> overtime_hours calculated if past 09:00
+    out_res = await async_client.post(
+        "/api/v1/attendance/check-out",
+        json={"note": "Finished overtime"},
+        headers=staff_headers,
+    )
+    assert out_res.status_code == 200
+    assert out_res.json()["overtime_status"] == "APPROVED"
+    assert out_res.json()["overtime_hours"] >= 0.0
+
+    # Test Rejection flow on Staff 2:
+    staff2_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "staff2@example.com", "password": "Staff@123"},
+    )
+    staff2_headers = {
+        "Authorization": f"Bearer {staff2_login.json()['access_token']}",
+        "CF-Connecting-IP": "103.70.197.110",
+    }
+    in2_res = await async_client.post("/api/v1/attendance/check-in", json={}, headers=staff2_headers)
+    assert in2_res.status_code == 201
+    att2_id = in2_res.json()["id"]
+
+    async with AsyncSessionLocal() as session:
+        att2 = (await session.execute(select(Attendance).where(Attendance.id == att2_id))).scalar_one()
+        att2.schedule_check_out = "18:00"
+        await session.commit()
+        local_tz = datetime.now().astimezone().tzinfo
+        d2 = datetime.strptime(att2.date, "%Y-%m-%d").date()
+        sim_now2 = datetime(d2.year, d2.month, d2.day, 19, 15, 0, tzinfo=local_tz)
+        await AttendanceService.process_missed_checkouts(session, now_local=sim_now2)
+
+    rej_ot = await async_client.post(
+        f"/api/v1/attendance/{att2_id}/overtime/reject",
+        json={"reason": "No overtime authorized"},
+        headers=sa_headers,
+    )
+    assert rej_ot.status_code == 200
+    rej_data = rej_ot.json()
+    assert rej_data["overtime_status"] == "REJECTED"
+    assert rej_data["overtime_hours"] == 0.0
+    assert rej_data["check_out_time"] is not None
+
+    # Test Midnight auto-checkout: simulate next day 00:05 on an open attendance
+    async with AsyncSessionLocal() as session:
+        att2 = (await session.execute(select(Attendance).where(Attendance.id == att2_id))).scalar_one()
+        att2.check_out_time = None
+        att2.overtime_status = "PENDING"
+        await session.commit()
+        local_tz = datetime.now().astimezone().tzinfo
+        d2 = datetime.strptime(att2.date, "%Y-%m-%d").date()
+        next_day_midnight = datetime(d2.year, d2.month, d2.day, 0, 5, 0, tzinfo=local_tz) + timedelta(days=1)
+        mid_res = await AttendanceService.process_missed_checkouts(session, now_local=next_day_midnight)
+        assert mid_res["auto_closed"] >= 1
+        await session.refresh(att2)
+        assert att2.check_out_time is not None
+        assert att2.overtime_hours == 0.0
+        assert att2.overtime_status == "AUTO_CLOSED"

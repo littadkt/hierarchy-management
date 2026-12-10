@@ -34,6 +34,7 @@ export default function UsersPage() {
   const [leaveModalUser, setLeaveModalUser] = useState<User | null>(null);
   const [leaveDate, setLeaveDate] = useState<string>("");
   const [leaveReason, setLeaveReason] = useState<string>("");
+  const [isPaidLeave, setIsPaidLeave] = useState<boolean>(false);
   const [savingLeave, setSavingLeave] = useState<boolean>(false);
 
   const isPrivilegedRole = user?.role === "SUPER_ADMIN" || user?.role === "ADMIN";
@@ -160,28 +161,27 @@ export default function UsersPage() {
     return false;
   };
 
-  // Determine if current user has provision to mark/unmark leave (Admins and Super Admins for users under them)
+  // Determine if current user has provision to mark/unmark leave (Admins and Super Admins)
   const canManageLeave = (target: User) => {
     if (!user) return false;
-    if (target.id === user.id) return false;
-    if (user.role === "SUPER_ADMIN") return true;
+    if (user.role === "SUPER_ADMIN") return target.id !== user.id;
     if (user.role === "ADMIN") {
-      // Admins can manage leave for users under them: IN_CHARGE, TEAM_LEADER, STAFF
-      if (target.role === "SUPER_ADMIN" || target.role === "ADMIN") return false;
+      if (target.role === "SUPER_ADMIN") return false;
       if (user.branch && target.branch && user.branch.toLowerCase() !== target.branch.toLowerCase()) return false;
       return true;
     }
     return false;
   };
 
-  const handleOpenLeaveModal = (target: User) => {
+  const handleOpenLeaveModal = (target: User, paid = false) => {
     setLeaveModalUser(target);
+    setIsPaidLeave(paid);
     const today = new Date().toISOString().split("T")[0];
     setLeaveDate(target.leave_date || today);
     setLeaveReason(target.leave_reason || "");
   };
 
-  const handleToggleLeave = async (target: User) => {
+  const handleToggleLeave = async (target: User, paid = false) => {
     if (target.is_on_leave) {
       const ok = await confirm({
         title: "Remove Leave Status?",
@@ -205,7 +205,7 @@ export default function UsersPage() {
         });
       }
     } else {
-      handleOpenLeaveModal(target);
+      handleOpenLeaveModal(target, paid);
     }
   };
 
@@ -216,14 +216,18 @@ export default function UsersPage() {
     try {
       await usersApi.setLeave(leaveModalUser.id, {
         is_on_leave: true,
+        is_paid_leave: isPaidLeave,
         leave_date: leaveDate || undefined,
         leave_reason: leaveReason.trim() || undefined,
       });
       const userName = leaveModalUser.full_name;
+      const paidFlag = isPaidLeave;
       setLeaveModalUser(null);
       await alert({
-        title: "User Marked on Leave",
-        message: `${userName} has been marked on leave. Subordinates or team leaders will not be restricted by this user's tasks while on leave.`,
+        title: paidFlag ? "User Marked on Paid Leave" : "User Marked on Leave",
+        message: paidFlag
+          ? `${userName} has been marked on paid leave. This day will be counted as a paid working day in salary calculation.`
+          : `${userName} has been marked on leave. Subordinates or team leaders will not be restricted by this user's tasks while on leave.`,
       });
       loadUsers(true);
     } catch (err) {
@@ -581,22 +585,34 @@ export default function UsersPage() {
                         </td>
                         <td className="px-5 py-3.5 text-right space-x-1.5 whitespace-nowrap">
                           {canManageLeave(u) && (
-                            <button
-                              onClick={() => handleToggleLeave(u)}
-                              title={
-                                u.is_on_leave
-                                  ? "User is marked on leave. Click to remove leave."
-                                  : "Mark this user as on leave"
-                              }
-                              className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 ${
-                                u.is_on_leave
-                                  ? "bg-amber-100 hover:bg-amber-200 text-amber-800 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
-                                  : "bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300"
-                              }`}
-                            >
-                              <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                              <span>{u.is_on_leave ? "On Leave" : "Mark Leave"}</span>
-                            </button>
+                            <div className="inline-flex flex-col items-end gap-1 align-middle">
+                              <button
+                                onClick={() => handleToggleLeave(u, false)}
+                                title={
+                                  u.is_on_leave
+                                    ? "User is marked on leave. Click to remove leave."
+                                    : "Mark this user as on leave"
+                                }
+                                className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 ${
+                                  u.is_on_leave
+                                    ? "bg-amber-100 hover:bg-amber-200 text-amber-800 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
+                                    : "bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300"
+                                }`}
+                              >
+                                <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                <span>{u.is_on_leave ? "On Leave" : "Mark Leave"}</span>
+                              </button>
+                              {!u.is_on_leave && (
+                                <button
+                                  onClick={() => handleToggleLeave(u, true)}
+                                  title="Mark this user as on paid leave (counted in salary)"
+                                  className="px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                                >
+                                  <Coffee className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <span>Paid Leave</span>
+                                </button>
+                              )}
+                            </div>
                           )}
                           {canEditUser(u) && (
                             <button
@@ -661,9 +677,9 @@ export default function UsersPage() {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Coffee className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                <Coffee className={`w-5 h-5 ${isPaidLeave ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`} />
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Mark User on Leave
+                  {isPaidLeave ? "Mark User on Paid Leave" : "Mark User on Leave"}
                 </h3>
               </div>
               <button
@@ -714,9 +730,13 @@ export default function UsersPage() {
                 <button
                   type="submit"
                   disabled={savingLeave}
-                  className="px-4 py-2 text-xs font-semibold rounded-xl bg-amber-600 hover:bg-amber-700 text-white shadow-md shadow-amber-600/20 cursor-pointer"
+                  className={`px-4 py-2 text-xs font-semibold rounded-xl text-white shadow-md cursor-pointer ${
+                    isPaidLeave
+                      ? "bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20"
+                      : "bg-amber-600 hover:bg-amber-700 shadow-amber-600/20"
+                  }`}
                 >
-                  {savingLeave ? "Saving..." : "Confirm Leave"}
+                  {savingLeave ? "Saving..." : isPaidLeave ? "Confirm Paid Leave" : "Confirm Leave"}
                 </button>
               </div>
             </form>

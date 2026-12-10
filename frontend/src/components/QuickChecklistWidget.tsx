@@ -158,7 +158,11 @@ export const QuickChecklistWidget: React.FC<QuickChecklistWidgetProps> = ({
         due_date: newDueDate ? new Date(newDueDate).toISOString() : null,
         target_user_id: newTargetUserId || null,
       });
-      setItems([created, ...items]);
+      const resolvedCreated: ChecklistItem =
+        created.target_user_id && !created.target_user
+          ? { ...created, target_user: users.find((u) => u.id === created.target_user_id) || null }
+          : created;
+      setItems((prev) => [resolvedCreated, ...prev]);
       setNewTitle("");
       setNewDueDate("");
       setNewTargetUserId("");
@@ -207,7 +211,11 @@ export const QuickChecklistWidget: React.FC<QuickChecklistWidgetProps> = ({
         due_date: editDueDate ? new Date(editDueDate).toISOString() : null,
         target_user_id: editTargetUserId || null,
       });
-      setItems(items.map((i) => (i.id === itemId ? updated : i)));
+      const resolvedUpdated: ChecklistItem =
+        updated.target_user_id && !updated.target_user
+          ? { ...updated, target_user: users.find((u) => u.id === updated.target_user_id) || null }
+          : updated;
+      setItems((prev) => prev.map((i) => (i.id === itemId ? resolvedUpdated : i)));
       setEditingId(null);
     } catch (err) {
       setError(getErrorMessage(err));

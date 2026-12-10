@@ -71,6 +71,7 @@ class SalaryCalculationOut(BaseModel):
     present_days: float = 0.0
     half_days: float = 0.0
     leave_days: float = 0.0
+    paid_leave_days: float = 0.0
     effective_working_days: float = 0.0
     total_hours_worked: float = 0.0
     total_overtime_hours: float = 0.0

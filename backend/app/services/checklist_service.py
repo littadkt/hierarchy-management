@@ -39,6 +39,7 @@ class ChecklistService:
         stmt = (
             select(ChecklistItem)
             .options(selectinload(ChecklistItem.target_user))
+            .execution_options(populate_existing=True)
             .where(
                 ChecklistItem.id == item_id,
                 ChecklistItem.user_id == current_user.id,
@@ -70,6 +71,7 @@ class ChecklistService:
         )
         session.add(item)
         await session.commit()
+        await session.refresh(item, attribute_names=["target_user"])
         return await ChecklistService.get_item(session, current_user, item.id)
 
     @staticmethod
@@ -92,6 +94,7 @@ class ChecklistService:
             item.target_user_id = item_in.target_user_id
 
         await session.commit()
+        await session.refresh(item, attribute_names=["target_user"])
         return await ChecklistService.get_item(session, current_user, item.id)
 
     @staticmethod
@@ -104,6 +107,7 @@ class ChecklistService:
         item = await ChecklistService.get_item(session, current_user, item_id)
         item.is_completed = is_completed
         await session.commit()
+        await session.refresh(item, attribute_names=["target_user"])
         return await ChecklistService.get_item(session, current_user, item.id)
 
     @staticmethod

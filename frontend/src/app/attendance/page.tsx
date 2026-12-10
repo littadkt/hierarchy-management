@@ -34,7 +34,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useRealtimeEvent } from "@/context/RealtimeContext";
-import { attendanceApi, branchesApi, departmentsApi, usersApi, getErrorMessage } from "@/lib/api";
+import { attendanceApi, branchesApi, departmentsApi, leaveRequestsApi, usersApi, getErrorMessage } from "@/lib/api";
 import { getBrowserLocation, getGoogleMapsUrl } from "@/lib/geolocation";
 import {
   AttendanceRecord,
@@ -42,6 +42,7 @@ import {
   AttendanceReportSummary,
   Branch,
   Department,
+  LeaveRequest,
   UserBrief,
   BufferStatus,
 } from "@/lib/types";
@@ -138,11 +139,22 @@ export default function AttendancePage() {
   const [punchMessage, setPunchMessage] = useState<{ type: "success" | "error" | "warning"; text: string } | null>(null);
   const [showOffNetworkModal, setShowOffNetworkModal] = useState<{
     isOpen: boolean;
+    punchType?: "CHECK_IN" | "CHECK_OUT";
     latitude?: number | null;
     longitude?: number | null;
     accuracy?: number | null;
     ipAddress?: string | null;
   } | null>(null);
+  const [myLeaveRequests, setMyLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [showLeaveReqModal, setShowLeaveReqModal] = useState(false);
+  const [leaveReqDate, setLeaveReqDate] = useState("");
+  const [leaveReqDesc, setLeaveReqDesc] = useState("");
+  const [leaveReqPaid, setLeaveReqPaid] = useState(false);
+  const [submittingLeaveReq, setSubmittingLeaveReq] = useState(false);
+
+  useEffect(() => {
+    setLeaveReqDate(new Date().toISOString().split("T")[0]);
+  }, []);
   const realtimeSyncDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   // Tabs
@@ -369,6 +381,47 @@ export default function AttendancePage() {
   });
 
   // Check In Handler
+  const fetchMyLeaveRequests = useCallback(async () => {
+    try {
+      const data = await leaveRequestsApi.getMy();
+      setMyLeaveRequests(data);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      fetchMyLeaveRequests();
+    }
+  }, [user, fetchMyLeaveRequests]);
+
+  const handleCreateLeaveRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveReqDate || !leaveReqDesc.trim()) return;
+    setSubmittingLeaveReq(true);
+    setPunchMessage(null);
+    try {
+      await leaveRequestsApi.create({
+        leave_date: leaveReqDate,
+        description: leaveReqDesc.trim(),
+        is_paid_leave: leaveReqPaid,
+      });
+      setShowLeaveReqModal(false);
+      setLeaveReqDesc("");
+      setLeaveReqPaid(false);
+      setPunchMessage({
+        type: "success",
+        text: `Leave request for ${leaveReqDate} submitted to Admins & Super Admins for approval.`,
+      });
+      await fetchMyLeaveRequests();
+    } catch (err) {
+      setPunchMessage({ type: "error", text: getErrorMessage(err) });
+    } finally {
+      setSubmittingLeaveReq(false);
+    }
+  };
+
   const handleCheckIn = async () => {
     setIsPunching(true);
     setPunchMessage(null);
@@ -384,6 +437,7 @@ export default function AttendancePage() {
       if (res.approval_status === "PENDING" || res.requires_approval) {
         setShowOffNetworkModal({
           isOpen: true,
+          punchType: "CHECK_IN",
           latitude: res.latitude ?? coords.latitude,
           longitude: res.longitude ?? coords.longitude,
           accuracy: res.accuracy ?? coords.accuracy,
@@ -411,9 +465,30 @@ export default function AttendancePage() {
     setIsPunching(true);
     setPunchMessage(null);
     try {
-      await attendanceApi.checkOut(punchNote.trim() || undefined);
+      const coords = await getBrowserLocation();
+      const res = await attendanceApi.checkOut({
+        note: punchNote.trim() || undefined,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy: coords.accuracy,
+      });
       setPunchNote("");
-      setPunchMessage({ type: "success", text: "Successfully checked out! Great work today." });
+      if (res.checkout_requires_approval || res.approval_status === "PENDING" || res.requires_approval) {
+        setShowOffNetworkModal({
+          isOpen: true,
+          punchType: "CHECK_OUT",
+          latitude: res.check_out_latitude ?? coords.latitude,
+          longitude: res.check_out_longitude ?? coords.longitude,
+          accuracy: res.check_out_accuracy ?? coords.accuracy,
+          ipAddress: res.check_out_ip_address ?? res.ip_address,
+        });
+        setPunchMessage({
+          type: "warning",
+          text: "Check-out recorded! You checked out outside office Wi-Fi network; your GPS location has been submitted to Admins for review.",
+        });
+      } else {
+        setPunchMessage({ type: "success", text: "Successfully checked out! Great work today." });
+      }
       await fetchTodayStatus();
       if (activeTab === "my_history") fetchMyHistory();
       if (activeTab === "team_report") fetchTeamReport();
@@ -546,34 +621,44 @@ export default function AttendancePage() {
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             {/* Left: Punch Status & Details */}
             <div className="space-y-3 max-w-lg">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Today&apos;s Status
-                </span>
-                {todayStatus?.is_checked_in && !todayStatus?.is_checked_out ? (
-                  todayStatus.record?.approval_status === "PENDING" ? (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200 border border-amber-300 dark:border-amber-800">
-                      <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      Off-Network (Pending Approval)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    Today&apos;s Status
+                  </span>
+                  {todayStatus?.is_checked_in && !todayStatus?.is_checked_out ? (
+                    todayStatus.record?.approval_status === "PENDING" ? (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200 border border-amber-300 dark:border-amber-800">
+                        <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        Off-Network (Pending Approval)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                        Currently Checked In
+                      </span>
+                    )
+                  ) : todayStatus?.is_checked_out ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-indigo-500" />
+                      Completed for Today
+                      {todayStatus.record?.approval_status === "PENDING" && " (Pending Approval)"}
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      Currently Checked In
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
+                      Not Checked In Yet
                     </span>
-                  )
-                ) : todayStatus?.is_checked_out ? (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-indigo-500" />
-                    Completed for Today
-                    {todayStatus.record?.approval_status === "PENDING" && " (Pending Approval)"}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
-                    Not Checked In Yet
-                  </span>
-                )}
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLeaveReqModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 transition cursor-pointer"
+                >
+                  <Coffee className="w-3.5 h-3.5" />
+                  <span>Request Leave</span>
+                </button>
               </div>
 
               {/* Off-Network Check-in Alert Banner */}
@@ -1482,6 +1567,138 @@ export default function AttendancePage() {
         )}
 
         {/* Off-Network Check-In Alert Dialog */}
+        {/* My Leave Requests Summary */}
+        {myLeaveRequests.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Coffee className="w-4 h-4 text-amber-500" />
+                <span>My Leave Requests</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowLeaveReqModal(true)}
+                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                + New Request
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {myLeaveRequests.slice(0, 6).map((lr) => (
+                <div
+                  key={lr.id}
+                  className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-slate-900 dark:text-white">
+                      {lr.leave_date}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {lr.is_paid_leave && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          Paid
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          lr.status === "APPROVED"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            : lr.status === "REJECTED"
+                            ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                            : "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                        }`}
+                      >
+                        {lr.status}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 line-clamp-2">{lr.description}</p>
+                  {lr.rejection_reason && lr.status === "REJECTED" && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                      Reason: {lr.rejection_reason}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Request Leave Modal */}
+        {showLeaveReqModal && (
+          <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Coffee className="w-5 h-5 text-amber-500" />
+                  <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">
+                    Request Leave
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLeaveReqModal(false)}
+                  className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={handleCreateLeaveRequest} className="p-4 sm:p-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Leave Date
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={leaveReqDate}
+                    onChange={(e) => setLeaveReqDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Description / Reason
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={leaveReqDesc}
+                    onChange={(e) => setLeaveReqDesc(e.target.value)}
+                    placeholder="Enter reason for your leave request..."
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={leaveReqPaid}
+                    onChange={(e) => setLeaveReqPaid(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Request as Paid Leave</span>
+                </label>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLeaveReqModal(false)}
+                    className="px-4 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submittingLeaveReq}
+                    className="px-4 py-2 text-xs font-bold rounded-xl bg-amber-600 hover:bg-amber-700 text-white shadow-xs cursor-pointer"
+                  >
+                    {submittingLeaveReq ? "Submitting..." : "Submit Request"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {showOffNetworkModal?.isOpen && (
           <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
             <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/80 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200">
@@ -1493,7 +1710,9 @@ export default function AttendancePage() {
                   </div>
                   <div>
                     <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">
-                      Off-Network Check-In Recorded
+                      {showOffNetworkModal.punchType === "CHECK_OUT"
+                        ? "Off-Network Check-Out Recorded"
+                        : "Off-Network Check-In Recorded"}
                     </h3>
                     <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold">
                       Submitted for Higher-Level Approval
@@ -1516,7 +1735,9 @@ export default function AttendancePage() {
                     <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
                     Punching from Outside Office Network
                   </p>
-                  You are punching in from outside the authorized office Wi-Fi network. Your attendance request has been forwarded to higher-level authorities (Admin / Super Admin / In-Charge / Team Leader) for review and approval.
+                  {showOffNetworkModal.punchType === "CHECK_OUT"
+                    ? "You are punching out from outside the authorized office Wi-Fi network. Your check-out request has been forwarded to higher-level authorities (Admin / Super Admin / In-Charge / Team Leader) for review and approval."
+                    : "You are punching in from outside the authorized office Wi-Fi network. Your attendance request has been forwarded to higher-level authorities (Admin / Super Admin / In-Charge / Team Leader) for review and approval."}
                 </div>
 
                 {/* Captured verification parameters */}

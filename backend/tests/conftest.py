@@ -63,11 +63,11 @@ async def setup_db():
         for tbl in [
             "task_attachments", "task_comments", "task_activities",
             "checklist_items", "subtasks", "tasks",
-            "attendance_records", "user_login_records",
+            "attendance_records", "leave_requests", "user_login_records",
             "purchase_request_histories", "purchase_requests",
             "wholesale_orders", "wholesale_products", "wholesale_customers",
             "warranty_jobs", "warranty_staff", "warranty_models", "warranty_brands", "warranty_service_types",
-            "notifications", "time_schedules", "salary_schedules",
+            "notifications", "time_schedules", "salary_schedules", "wages_schedules",
         ]:
             try:
                 await conn.execute(text(f"DELETE FROM {tbl} WHERE TRUE;"))

@@ -28,8 +28,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useRealtimeEvent } from "@/context/RealtimeContext";
-import { approvalsApi, attendanceApi, usersApi, branchesApi, getErrorMessage } from "@/lib/api";
-import { Task, UserBrief, AttendanceRecord, Branch, Role, ApprovalPendingContext } from "@/lib/types";
+import { approvalsApi, attendanceApi, leaveRequestsApi, usersApi, branchesApi, getErrorMessage } from "@/lib/api";
+import { Task, UserBrief, AttendanceRecord, Branch, Role, ApprovalPendingContext, LeaveRequest } from "@/lib/types";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { RoleBadge } from "@/components/RoleBadge";
 import { TaskDetailModal } from "@/components/TaskDetailModal";
@@ -72,8 +72,8 @@ export default function ApprovalsPage() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [usersList, setUsersList] = useState<UserBrief[]>([]);
 
-  // Main Tab State: Tasks vs Check-ins
-  const [activeMainTab, setActiveMainTab] = useState<"TASKS" | "CHECKINS">("TASKS");
+  // Main Tab State: Tasks vs Check-ins vs Overtime vs Leaves
+  const [activeMainTab, setActiveMainTab] = useState<"TASKS" | "CHECKINS" | "OVERTIME" | "LEAVES">("TASKS");
 
   // Check-in approvals state
   const [checkinApprovals, setCheckinApprovals] = useState<AttendanceRecord[]>([]);
@@ -82,6 +82,22 @@ export default function ApprovalsPage() {
   const [checkinDecision, setCheckinDecision] = useState<"APPROVE" | "REJECT">("APPROVE");
   const [checkinReason, setCheckinReason] = useState("");
   const [checkinSubmitting, setCheckinSubmitting] = useState(false);
+
+  // Overtime approvals state (Admin & Super Admin only)
+  const [overtimeApprovals, setOvertimeApprovals] = useState<AttendanceRecord[]>([]);
+  const [loadingOvertime, setLoadingOvertime] = useState(false);
+  const [activeOvertime, setActiveOvertime] = useState<AttendanceRecord | null>(null);
+  const [overtimeDecision, setOvertimeDecision] = useState<"APPROVE" | "REJECT">("APPROVE");
+  const [overtimeReason, setOvertimeReason] = useState("");
+  const [overtimeSubmitting, setOvertimeSubmitting] = useState(false);
+
+  // Leave requests state (Admin & Super Admin only)
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [loadingLeaves, setLoadingLeaves] = useState(false);
+  const [activeLeaveReq, setActiveLeaveReq] = useState<LeaveRequest | null>(null);
+  const [leaveReqDecision, setLeaveReqDecision] = useState<"APPROVE" | "REJECT">("APPROVE");
+  const [leaveReqReason, setLeaveReqReason] = useState("");
+  const [leaveReqSubmitting, setLeaveReqSubmitting] = useState(false);
 
   // Selected for decision
   const [activeTask, setActiveTask] = useState<Task | null>(null);
@@ -152,15 +168,50 @@ export default function ApprovalsPage() {
     }
   }, [user]);
 
-  // Check for tab query parameter in URL (?tab=checkins)
+  // Check for tab query parameter in URL (?tab=checkins or ?tab=overtime)
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      if (params.get("tab") === "checkins") {
+      const tabParam = params.get("tab");
+      if (tabParam === "checkins") {
         setActiveMainTab("CHECKINS");
+      } else if (tabParam === "overtime") {
+        setActiveMainTab("OVERTIME");
+      } else if (tabParam === "leaves") {
+        setActiveMainTab("LEAVES");
       }
     }
   }, []);
+
+  const loadLeaveRequests = async (silent = false) => {
+    if (!user || !["SUPER_ADMIN", "ADMIN"].includes(user.role)) return;
+    if (!silent) setLoadingLeaves(true);
+    try {
+      const data = await leaveRequestsApi.getPending({
+        branch: branchFilter || undefined,
+      });
+      setLeaveRequests(data);
+    } catch (err) {
+      console.error("Failed to load leave requests:", err);
+    } finally {
+      if (!silent) setLoadingLeaves(false);
+    }
+  };
+
+  const loadOvertime = async (silent = false) => {
+    if (!user || !["SUPER_ADMIN", "ADMIN"].includes(user.role)) return;
+    if (!silent) setLoadingOvertime(true);
+    try {
+      const data = await attendanceApi.getPendingOvertimeApprovals({
+        branch: branchFilter || undefined,
+      });
+      setOvertimeApprovals(data);
+    } catch (err) {
+      console.error("Failed to load overtime approvals:", err);
+    } finally {
+      if (!silent) setLoadingOvertime(false);
+    }
+  };
 
   const loadCheckins = async (silent = false) => {
     if (!user || user.role === "STAFF") return;
@@ -181,11 +232,21 @@ export default function ApprovalsPage() {
     if (user && user.role !== "STAFF") {
       loadCheckins();
     }
+    if (user && ["SUPER_ADMIN", "ADMIN"].includes(user.role)) {
+      loadOvertime();
+      loadLeaveRequests();
+    }
   }, [user, branchFilter]);
 
   useEffect(() => {
     if (activeMainTab === "CHECKINS" && user && user.role !== "STAFF") {
       loadCheckins(true);
+    }
+    if (activeMainTab === "OVERTIME" && user && ["SUPER_ADMIN", "ADMIN"].includes(user.role)) {
+      loadOvertime(true);
+    }
+    if (activeMainTab === "LEAVES" && user && ["SUPER_ADMIN", "ADMIN"].includes(user.role)) {
+      loadLeaveRequests(true);
     }
   }, [activeMainTab, user]);
 
@@ -196,6 +257,10 @@ export default function ApprovalsPage() {
       "APPROVAL_STATUS_UPDATED",
       "TASK_STATUS_UPDATED",
       "CHECKIN_APPROVAL_REQUESTED",
+      "OVERTIME_APPROVAL_REQUESTED",
+      "LEAVE_REQUEST_CREATED",
+      "LEAVE_REQUEST_UPDATED",
+      "ATTENDANCE_UPDATED",
       "RESYNC",
     ],
     () => {
@@ -205,9 +270,53 @@ export default function ApprovalsPage() {
       approvalsDebounceRef.current = setTimeout(() => {
         loadApprovals(true);
         loadCheckins(true);
+        loadOvertime(true);
+        loadLeaveRequests(true);
       }, 300);
     }
   );
+
+  const handleLeaveReqDecisionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeLeaveReq) return;
+    setLeaveReqSubmitting(true);
+    setError(null);
+    try {
+      if (leaveReqDecision === "APPROVE") {
+        await leaveRequestsApi.approve(activeLeaveReq.id);
+      } else {
+        await leaveRequestsApi.reject(activeLeaveReq.id, leaveReqReason.trim() || undefined);
+      }
+      setActiveLeaveReq(null);
+      setLeaveReqReason("");
+      await loadLeaveRequests();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setLeaveReqSubmitting(false);
+    }
+  };
+
+  const handleOvertimeDecisionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeOvertime) return;
+    setOvertimeSubmitting(true);
+    setError(null);
+    try {
+      if (overtimeDecision === "APPROVE") {
+        await attendanceApi.approveOvertime(activeOvertime.id);
+      } else {
+        await attendanceApi.rejectOvertime(activeOvertime.id, overtimeReason.trim() || undefined);
+      }
+      setActiveOvertime(null);
+      setOvertimeReason("");
+      await loadOvertime();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setOvertimeSubmitting(false);
+    }
+  };
 
   const handleCheckinDecisionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -559,6 +668,30 @@ export default function ApprovalsPage() {
     return list;
   }, [checkinApprovals, branchFilter]);
 
+  const filteredOvertime = useMemo(() => {
+    let list = [...overtimeApprovals];
+    if (branchFilter) {
+      const bTarget = branchFilter.trim().toLowerCase();
+      list = list.filter((rec) => {
+        const recBranch = (rec.user?.branch || "").trim().toLowerCase();
+        return recBranch === bTarget;
+      });
+    }
+    return list;
+  }, [overtimeApprovals, branchFilter]);
+
+  const filteredLeaves = useMemo(() => {
+    let list = [...leaveRequests];
+    if (branchFilter) {
+      const bTarget = branchFilter.trim().toLowerCase();
+      list = list.filter((rec) => {
+        const recBranch = (rec.user?.branch || "").trim().toLowerCase();
+        return recBranch === bTarget;
+      });
+    }
+    return list;
+  }, [leaveRequests, branchFilter]);
+
   return (
     <ProtectedRoute>
       <div className="space-y-6">
@@ -616,6 +749,66 @@ export default function ApprovalsPage() {
                 <span
                   className={`px-1.5 py-0.5 rounded-full text-[10px] ${
                     activeMainTab === "CHECKINS"
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  0
+                </span>
+              )}
+            </button>
+          )}
+
+          {user && ["SUPER_ADMIN", "ADMIN"].includes(user.role) && (
+            <button
+              type="button"
+              onClick={() => setActiveMainTab("OVERTIME")}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
+                activeMainTab === "OVERTIME"
+                  ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+              }`}
+            >
+              <Clock className="w-4 h-4" />
+              <span>Overtime Approvals</span>
+              {filteredOvertime.length > 0 ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-600 text-white animate-pulse">
+                  {filteredOvertime.length} pending
+                </span>
+              ) : (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                    activeMainTab === "OVERTIME"
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  0
+                </span>
+              )}
+            </button>
+          )}
+
+          {user && ["SUPER_ADMIN", "ADMIN"].includes(user.role) && (
+            <button
+              type="button"
+              onClick={() => setActiveMainTab("LEAVES")}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
+                activeMainTab === "LEAVES"
+                  ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+              }`}
+            >
+              <Calendar className="w-4 h-4" />
+              <span>Leave Requests</span>
+              {filteredLeaves.length > 0 ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-600 text-white animate-pulse">
+                  {filteredLeaves.length} pending
+                </span>
+              ) : (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                    activeMainTab === "LEAVES"
                       ? "bg-white/20 text-white"
                       : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
                   }`}
@@ -1215,7 +1408,23 @@ export default function ApprovalsPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredCheckins.map((item) => (
+                    filteredCheckins.map((item) => {
+                      const isCheckout = Boolean(item.checkout_requires_approval && item.check_out_time);
+                      const punchTime = isCheckout ? item.check_out_time! : item.check_in_time;
+                      const punchIp = isCheckout
+                        ? item.check_out_ip_address || item.ip_address
+                        : item.ip_address;
+                      const punchLat = isCheckout
+                        ? (item.check_out_latitude ?? item.latitude)
+                        : item.latitude;
+                      const punchLng = isCheckout
+                        ? (item.check_out_longitude ?? item.longitude)
+                        : item.longitude;
+                      const punchAcc = isCheckout
+                        ? (item.check_out_accuracy ?? item.accuracy)
+                        : item.accuracy;
+
+                      return (
                       <tr
                         key={item.id}
                         className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
@@ -1226,8 +1435,17 @@ export default function ApprovalsPage() {
                               {item.user?.full_name?.charAt(0) || "U"}
                             </div>
                             <div>
-                              <div className="font-bold text-slate-900 dark:text-white">
-                                {item.user?.full_name}
+                              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                <span>{item.user?.full_name}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                    isCheckout
+                                      ? "bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300"
+                                      : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                                  }`}
+                                >
+                                  {isCheckout ? "Check-Out" : "Check-In"}
+                                </span>
                               </div>
                               <div className="text-[11px] text-slate-400 truncate max-w-[160px]">
                                 {item.user?.email}
@@ -1250,7 +1468,7 @@ export default function ApprovalsPage() {
                             {item.date}
                           </div>
                           <div className="text-slate-400">
-                            {new Date(item.check_in_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            {new Date(punchTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                           </div>
                         </td>
 
@@ -1260,24 +1478,24 @@ export default function ApprovalsPage() {
                             <span>Outside Office Wi-Fi</span>
                           </span>
                           <div className="font-mono text-[10px] text-slate-400 mt-0.5">
-                            IP: {item.ip_address || "Unknown"}
+                            IP: {punchIp || "Unknown"}
                           </div>
                         </td>
 
                         <td className="py-3.5 px-4">
-                          {item.latitude != null && item.longitude != null ? (
+                          {punchLat != null && punchLng != null ? (
                             <div className="space-y-1">
                               <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                                {item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}
+                                {punchLat.toFixed(5)}, {punchLng.toFixed(5)}
                               </div>
-                              {item.accuracy != null && (
+                              {punchAcc != null && (
                                 <div className="text-[10px] text-slate-400">
-                                  Acc: ±{Math.round(item.accuracy)}m
+                                  Acc: ±{Math.round(punchAcc)}m
                                 </div>
                               )}
-                              {getGoogleMapsUrl(item.latitude, item.longitude) && (
+                              {getGoogleMapsUrl(punchLat, punchLng) && (
                                 <a
-                                  href={getGoogleMapsUrl(item.latitude, item.longitude)!}
+                                  href={getGoogleMapsUrl(punchLat, punchLng)!}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
@@ -1296,7 +1514,7 @@ export default function ApprovalsPage() {
                         </td>
 
                         <td className="py-3.5 px-4 text-[11px] text-slate-600 dark:text-slate-400 max-w-xs truncate">
-                          {item.check_in_note || "—"}
+                          {(isCheckout ? item.check_out_note || item.check_in_note : item.check_in_note) || "—"}
                         </td>
 
                         <td className="py-3.5 px-4 text-right">
@@ -1328,7 +1546,8 @@ export default function ApprovalsPage() {
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1735,6 +1954,380 @@ export default function ApprovalsPage() {
                   </div>
                 </>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Overtime Approvals Table */}
+        {activeMainTab === "OVERTIME" && user && ["SUPER_ADMIN", "ADMIN"].includes(user.role) && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-400 flex items-center justify-center font-bold text-xs shrink-0 border border-purple-200 dark:border-purple-800">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Overtime &amp; Missed Check-Out Approvals
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
+                      {filteredOvertime.length} of {overtimeApprovals.length} pending
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Employees who passed their scheduled checkout time. Approve to count extra hours as overtime, or reject to close on scheduled time.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadOvertime()}
+                disabled={loadingOvertime}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer self-start sm:self-auto"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${loadingOvertime ? "animate-spin" : ""}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/20 text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
+                    <th className="py-3 px-4">Employee</th>
+                    <th className="py-3 px-4">Branch / Dept</th>
+                    <th className="py-3 px-4">Date &amp; Shift</th>
+                    <th className="py-3 px-4">Check-In / Out</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {loadingOvertime ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-slate-400">
+                        Loading pending overtime requests...
+                      </td>
+                    </tr>
+                  ) : filteredOvertime.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-slate-400">
+                        <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
+                        <p className="font-semibold text-slate-700 dark:text-slate-300">All caught up!</p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          No pending overtime or missed check-out requests.
+                        </p>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredOvertime.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold text-slate-900 dark:text-white">{item.user?.full_name}</div>
+                          <div className="text-[11px] text-slate-400">{item.user?.email}</div>
+                        </td>
+                        <td className="py-3.5 px-4 text-[11px]">
+                          <div className="font-semibold text-slate-700 dark:text-slate-300">
+                            {item.user?.branch || "General Branch"}
+                          </div>
+                          <div className="text-slate-400">{item.user?.department || "General"}</div>
+                        </td>
+                        <td className="py-3.5 px-4 text-[11px] font-mono">
+                          <div className="font-semibold text-slate-900 dark:text-white">{item.date}</div>
+                          <div className="text-slate-400">
+                            Sched Out: {item.schedule_check_out || "—"}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-[11px] font-mono">
+                          <div>
+                            In: {new Date(item.check_in_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          </div>
+                          <div className={item.check_out_time ? "text-slate-600 dark:text-slate-300" : "text-amber-600 dark:text-amber-400 font-semibold"}>
+                            Out: {item.check_out_time
+                              ? new Date(item.check_out_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                              : "Still Checked In"}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveOvertime(item);
+                                setOvertimeDecision("REJECT");
+                                setOvertimeReason("");
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl font-bold text-xs bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 transition cursor-pointer flex items-center gap-1"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveOvertime(item);
+                                setOvertimeDecision("APPROVE");
+                                setOvertimeReason("");
+                              }}
+                              className="px-3 py-1.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition cursor-pointer flex items-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Approve Overtime</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Overtime Decision Modal */}
+        {activeOvertime && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-5 sm:p-6 space-y-4 my-auto">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                {overtimeDecision === "APPROVE" ? (
+                  <>
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                    <span>Approve Overtime Request</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="w-5 h-5 text-rose-600" />
+                    <span>Reject Overtime &amp; Close On-Time</span>
+                  </>
+                )}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Employee: <strong className="text-slate-900 dark:text-white">{activeOvertime.user?.full_name}</strong> ({activeOvertime.date})
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {overtimeDecision === "APPROVE"
+                  ? "Time worked from scheduled checkout until the employee checks out (before 12:00 AM) will be recorded as overtime."
+                  : "The employee will be marked as checked out at their scheduled checkout time with 0 overtime."}
+              </p>
+              {overtimeDecision === "REJECT" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1">
+                    Rejection Reason
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={overtimeReason}
+                    onChange={(e) => setOvertimeReason(e.target.value)}
+                    placeholder="e.g. Overtime was not pre-authorized..."
+                    className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveOvertime(null)}
+                  className="px-4 py-2 text-xs font-medium rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOvertimeDecisionSubmit}
+                  disabled={overtimeSubmitting}
+                  className={`px-5 py-2 text-xs font-semibold rounded-xl text-white shadow-md ${
+                    overtimeDecision === "APPROVE"
+                      ? "bg-emerald-600 hover:bg-emerald-700"
+                      : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {overtimeSubmitting ? "Processing..." : `Confirm ${overtimeDecision}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Leave Requests Table */}
+        {activeMainTab === "LEAVES" && user && ["SUPER_ADMIN", "ADMIN"].includes(user.role) && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center font-bold text-xs shrink-0 border border-amber-200 dark:border-amber-800">
+                  <Calendar className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Employee Leave Requests
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                      {filteredLeaves.length} of {leaveRequests.length} pending
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Leave requests submitted by employees for specific dates.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadLeaveRequests()}
+                disabled={loadingLeaves}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer self-start sm:self-auto"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${loadingLeaves ? "animate-spin" : ""}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/20 text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
+                    <th className="py-3 px-4">Employee</th>
+                    <th className="py-3 px-4">Branch / Dept</th>
+                    <th className="py-3 px-4">Leave Date</th>
+                    <th className="py-3 px-4">Description</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {loadingLeaves ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-slate-400">
+                        Loading pending leave requests...
+                      </td>
+                    </tr>
+                  ) : filteredLeaves.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-slate-400">
+                        <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
+                        <p className="font-semibold text-slate-700 dark:text-slate-300">All caught up!</p>
+                        <p className="text-[11px] text-slate-400 mt-1">No pending leave requests.</p>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredLeaves.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <span>{item.user?.full_name}</span>
+                            {item.is_paid_leave && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                Paid Leave
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400">{item.user?.email}</div>
+                        </td>
+                        <td className="py-3.5 px-4 text-[11px]">
+                          <div className="font-semibold text-slate-700 dark:text-slate-300">
+                            {item.user?.branch || "General Branch"}
+                          </div>
+                          <div className="text-slate-400">{item.user?.department || "General"}</div>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono font-semibold text-slate-900 dark:text-white">
+                          {item.leave_date}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
+                          {item.description}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveLeaveReq(item);
+                                setLeaveReqDecision("REJECT");
+                                setLeaveReqReason("");
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl font-bold text-xs bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition cursor-pointer flex items-center gap-1"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveLeaveReq(item);
+                                setLeaveReqDecision("APPROVE");
+                                setLeaveReqReason("");
+                              }}
+                              className="px-3 py-1.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition cursor-pointer flex items-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Approve</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Leave Request Decision Modal */}
+        {activeLeaveReq && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-5 sm:p-6 space-y-4">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                {leaveReqDecision === "APPROVE" ? (
+                  <>
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                    <span>Approve Leave Request</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="w-5 h-5 text-rose-600" />
+                    <span>Reject Leave Request</span>
+                  </>
+                )}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Employee: <strong className="text-slate-900 dark:text-white">{activeLeaveReq.user?.full_name}</strong> ({activeLeaveReq.leave_date})
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                {activeLeaveReq.description}
+              </p>
+              {leaveReqDecision === "REJECT" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1">
+                    Rejection Reason
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={leaveReqReason}
+                    onChange={(e) => setLeaveReqReason(e.target.value)}
+                    placeholder="Enter reason for rejection..."
+                    className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveLeaveReq(null)}
+                  className="px-4 py-2 text-xs font-medium rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLeaveReqDecisionSubmit}
+                  disabled={leaveReqSubmitting}
+                  className={`px-5 py-2 text-xs font-semibold rounded-xl text-white shadow-md ${
+                    leaveReqDecision === "APPROVE"
+                      ? "bg-emerald-600 hover:bg-emerald-700"
+                      : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {leaveReqSubmitting ? "Processing..." : `Confirm ${leaveReqDecision}`}
+                </button>
+              </div>
             </div>
           </div>
         )}

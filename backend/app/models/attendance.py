@@ -18,6 +18,7 @@ class AttendanceStatus(str, enum.Enum):
     HALF_DAY = "HALF_DAY"
     LATE = "LATE"
     ON_LEAVE = "ON_LEAVE"
+    PAID_LEAVE = "PAID_LEAVE"
 
 
 class Attendance(Base):
@@ -100,6 +101,45 @@ class Attendance(Base):
     )
     wifi_ssid: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, comment="Connected Wi-Fi SSID reported by client"
+    )
+    checkout_requires_approval: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, comment="True if checked out outside designated office Wi-Fi"
+    )
+    check_out_ip_address: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True
+    )
+    check_out_latitude: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, comment="GPS Latitude at check-out"
+    )
+    check_out_longitude: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, comment="GPS Longitude at check-out"
+    )
+    check_out_accuracy: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, comment="GPS Accuracy in meters at check-out"
+    )
+    check_out_wifi_ssid: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True, comment="Connected Wi-Fi SSID at check-out"
+    )
+    overtime_status: Mapped[str] = mapped_column(
+        String(30), default="NONE", nullable=False, index=True, comment="NONE, PENDING, APPROVED, REJECTED, AUTO_CLOSED"
+    )
+    overtime_hours: Mapped[float] = mapped_column(
+        Float, default=0.0, nullable=False, comment="Approved overtime hours beyond scheduled check-out"
+    )
+    overtime_requested_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    overtime_approved_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    overtime_approved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    overtime_rejection_reason: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
     )
     approved_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),

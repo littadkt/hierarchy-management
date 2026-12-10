@@ -142,7 +142,7 @@ export default function SalaryPage() {
   };
 
   useEffect(() => {
-    if (!selectedMonth) return;
+    if (!selectedMonth || !user) return;
     fetchMySalary();
     if (canManageSchedules) {
       fetchSchedules();
@@ -150,7 +150,7 @@ export default function SalaryPage() {
     if (canViewTeamSalaries) {
       fetchTeamOverview();
     }
-  }, [selectedMonth]);
+  }, [selectedMonth, user, canManageSchedules, canViewTeamSalaries]);
 
   // Handle assigning a schedule directly from the overview table
   const handleAssignSchedule = async (userId: string, newScheduleId: string | null) => {
@@ -851,6 +851,10 @@ export default function SalaryPage() {
                     <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">
                       <span className="text-[10px] text-slate-500 block">On Leave</span>
                       <strong className="text-rose-600">{inspectUserSalary.leave_days}</strong>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">
+                      <span className="text-[10px] text-slate-500 block">Paid Leave</span>
+                      <strong className="text-emerald-600">{inspectUserSalary.paid_leave_days ?? 0}</strong>
                     </div>
                     <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">
                       <span className="text-[10px] text-slate-500 block">Overtime Hours</span>

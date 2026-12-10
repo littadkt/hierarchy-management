@@ -1,7 +1,9 @@
 from app.models.notification import Notification
 from app.models.attendance import Attendance, AttendanceStatus
+from app.models.leave_request import LeaveRequest
 from app.models.schedule import TimeSchedule
 from app.models.salary_schedule import SalarySchedule
+from app.models.wages_schedule import WagesSchedule
 from app.models.user import Role, User
 from app.models.branch import Branch
 from app.models.department import Department
@@ -33,8 +35,10 @@ __all__ = [
     "Notification",
     "Attendance",
     "AttendanceStatus",
+    "LeaveRequest",
     "TimeSchedule",
     "SalarySchedule",
+    "WagesSchedule",
     "Role",
     "User",
     "Branch",

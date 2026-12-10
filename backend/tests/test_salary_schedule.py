@@ -248,3 +248,24 @@ async def test_salary_calculation_with_half_day_and_overtime(async_client: Async
     assert abs(calc["overtime_pay"] - round(2.0 * calc["overtime_hourly_salary"], 2)) < 0.01
     # Net salary: earned_basic + overtime_pay
     assert abs(calc["net_salary"] - round(calc["earned_basic_salary"] + calc["overtime_pay"], 2)) < 0.01
+
+    # Step 5: Mark a Paid Leave day via /users/{id}/leave and verify salary includes it
+    paid_leave_res = await async_client.post(
+        f"/api/v1/users/{staff1_id}/leave",
+        json={
+            "is_on_leave": True,
+            "is_paid_leave": True,
+            "leave_date": "2026-11-06",
+            "leave_reason": "Approved Paid Leave",
+        },
+        headers=sa_headers,
+    )
+    assert paid_leave_res.status_code == 200, paid_leave_res.text
+
+    calc2_res = await async_client.get("/api/v1/salary/my-salary?month=2026-11", headers=staff_headers)
+    assert calc2_res.status_code == 200
+    calc2 = calc2_res.json()
+    assert calc2["paid_leave_days"] == 1.0
+    assert calc2["leave_days"] == 1.0
+    assert calc2["effective_working_days"] == 3.5  # 2 present + 1 paid leave + 0.5 half
+    assert calc2["earned_basic_salary"] == round(3.5 * calc2["per_day_salary"], 2)

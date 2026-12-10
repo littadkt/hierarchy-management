@@ -96,6 +96,20 @@ export interface SalaryScheduleUpdate {
   is_active?: boolean;
 }
 
+export interface WagesSchedule {
+  id: string;
+  name: string;
+  daily_wage: number;
+  daily_working_hours: number;
+  overtime_rate_multiplier: number;
+  per_hour_wage: number;
+  overtime_hourly_wage: number;
+  description?: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SalaryCalculation {
   user_id: string;
   full_name: string;
@@ -121,6 +135,7 @@ export interface SalaryCalculation {
   present_days: number;
   half_days: number;
   leave_days: number;
+  paid_leave_days?: number;
   effective_working_days: number;
   total_hours_worked: number;
   total_overtime_hours: number;
@@ -203,6 +218,18 @@ export interface Branch {
   address?: string | null;
   allowed_wifi_ips?: string | null;
   wifi_ssid?: string | null;
+  checkout_requires_approval?: boolean;
+  check_out_ip_address?: string | null;
+  check_out_latitude?: number | null;
+  check_out_longitude?: number | null;
+  check_out_accuracy?: number | null;
+  check_out_wifi_ssid?: string | null;
+  overtime_status?: "NONE" | "PENDING" | "APPROVED" | "REJECTED" | "AUTO_CLOSED";
+  overtime_hours?: number;
+  overtime_requested_at?: string | null;
+  overtime_approved_by_id?: string | null;
+  overtime_approved_at?: string | null;
+  overtime_rejection_reason?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -562,7 +589,7 @@ export interface AttendanceRecord {
   check_in_time: string;
   check_out_time?: string | null;
   total_hours: number;
-  status: "PRESENT" | "CHECKED_IN" | "HALF_DAY" | "LATE" | "ON_LEAVE" | "REJECTED";
+  status: "PRESENT" | "CHECKED_IN" | "HALF_DAY" | "LATE" | "ON_LEAVE" | "PAID_LEAVE" | "REJECTED";
   schedule_check_in?: string | null;
   schedule_check_out?: string | null;
   is_buffer_used?: boolean;
@@ -577,6 +604,18 @@ export interface AttendanceRecord {
   longitude?: number | null;
   accuracy?: number | null;
   wifi_ssid?: string | null;
+  checkout_requires_approval?: boolean;
+  check_out_ip_address?: string | null;
+  check_out_latitude?: number | null;
+  check_out_longitude?: number | null;
+  check_out_accuracy?: number | null;
+  check_out_wifi_ssid?: string | null;
+  overtime_status?: "NONE" | "PENDING" | "APPROVED" | "REJECTED" | "AUTO_CLOSED";
+  overtime_hours?: number;
+  overtime_requested_at?: string | null;
+  overtime_approved_by_id?: string | null;
+  overtime_approved_at?: string | null;
+  overtime_rejection_reason?: string | null;
   approved_by_id?: string | null;
   approved_at?: string | null;
   rejection_reason?: string | null;
@@ -584,6 +623,22 @@ export interface AttendanceRecord {
   updated_at: string;
   user?: UserBrief | null;
   approved_by?: UserBrief | null;
+}
+
+export interface LeaveRequest {
+  id: string;
+  user_id: string;
+  leave_date: string;
+  description: string;
+  is_paid_leave: boolean;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  reviewed_by_id?: string | null;
+  reviewed_at?: string | null;
+  rejection_reason?: string | null;
+  created_at: string;
+  updated_at: string;
+  user?: UserBrief | null;
+  reviewed_by?: UserBrief | null;
 }
 
 export interface AttendanceTodayStatus {
