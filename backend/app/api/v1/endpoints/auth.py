@@ -137,6 +137,15 @@ async def login_access_token(
             detail="Inactive user account. Please contact an administrator.",
         )
 
+    # 5b. Block login if user is marked on leave for today
+    if user.is_on_leave:
+        today_str = datetime.now().astimezone().strftime("%Y-%m-%d")
+        if not user.leave_date or user.leave_date == today_str:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are marked on leave today and cannot log in.",
+            )
+
     # 6. Success: reset rate limiter and issue JWT
     login_rate_limiter.record_success(ip=client_ip, email=normalized_email)
     user = await UserService.record_login(
@@ -227,6 +236,15 @@ async def login_json(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inactive user account. Please contact an administrator.",
         )
+
+    # 5b. Block login if user is marked on leave for today
+    if user.is_on_leave:
+        today_str = datetime.now().astimezone().strftime("%Y-%m-%d")
+        if not user.leave_date or user.leave_date == today_str:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are marked on leave today and cannot log in.",
+            )
 
     # 6. Success: reset rate limiter and issue JWT
     login_rate_limiter.record_success(ip=client_ip, email=normalized_email)
@@ -341,6 +359,7 @@ async def get_me(
         schedule_id=current_user.schedule_id,
         check_in_time=current_user.check_in_time,
         check_out_time=current_user.check_out_time,
+        calculate_early_overtime=current_user.calculate_early_overtime,
         schedule_name=current_user.schedule_name,
         reports_to_id=current_user.reports_to_id,
         created_by_id=current_user.created_by_id,

@@ -357,6 +357,11 @@ class SalaryService:
                 ot_hrs = round(hrs - daily_hours, 2)
                 total_overtime_hours += ot_hrs
 
+            # Add early check-in overtime if enabled for the user
+            early_ot = getattr(rec, "early_overtime_hours", 0.0) or 0.0
+            if early_ot > 0:
+                total_overtime_hours += round(early_ot, 2)
+
         # Effective working days: 1 full day for present/late/checked_in/paid_leave, 0.5 for half day
         effective_working_days = round(present_days + paid_leave_days + (0.5 * half_days), 2)
 

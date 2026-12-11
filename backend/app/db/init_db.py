@@ -135,6 +135,9 @@ async def init_models() -> None:
             text("ALTER TABLE users ADD COLUMN IF NOT EXISTS check_out_time VARCHAR(8);")
         )
         await conn.execute(
+            text("ALTER TABLE users ADD COLUMN IF NOT EXISTS calculate_early_overtime BOOLEAN DEFAULT FALSE NOT NULL;")
+        )
+        await conn.execute(
             text("CREATE INDEX IF NOT EXISTS ix_users_schedule_id ON users (schedule_id);")
         )
         await conn.execute(
@@ -380,6 +383,12 @@ async def init_models() -> None:
             text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_hours DOUBLE PRECISION DEFAULT 0.0 NOT NULL;")
         )
         await conn.execute(
+            text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS early_overtime_hours DOUBLE PRECISION DEFAULT 0.0 NOT NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE attendance_records ALTER COLUMN check_in_time DROP NOT NULL;")
+        )
+        await conn.execute(
             text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS overtime_requested_at TIMESTAMP WITH TIME ZONE;")
         )
         await conn.execute(
@@ -437,6 +446,23 @@ async def init_models() -> None:
         )
         await conn.execute(
             text("CREATE INDEX IF NOT EXISTS ix_wages_schedules_name ON wages_schedules (name);")
+        )
+        await conn.execute(
+            text("""
+            CREATE TABLE IF NOT EXISTS checkin_qr_configs (
+                id UUID PRIMARY KEY,
+                branch_name VARCHAR(100) UNIQUE,
+                qr_mode VARCHAR(20) NOT NULL DEFAULT 'DAILY',
+                token VARCHAR(128) UNIQUE NOT NULL,
+                active_date VARCHAR(10),
+                updated_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            """)
+        )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_checkin_qr_configs_token ON checkin_qr_configs (token);")
         )
         await conn.execute(
             text("ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS approved_by_id UUID REFERENCES users(id) ON DELETE SET NULL;")

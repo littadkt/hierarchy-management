@@ -16,6 +16,7 @@ class UserBase(BaseModel):
     salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = Field(None, description="HH:MM (e.g. 09:00)")
     check_out_time: Optional[str] = Field(None, description="HH:MM (e.g. 18:00)")
+    calculate_early_overtime: Optional[bool] = None
 
     @field_validator("schedule_id", "salary_schedule_id", mode="before")
     @classmethod
@@ -28,6 +29,7 @@ class UserBase(BaseModel):
 class UserCreate(UserBase):
     password: str = Field(..., min_length=8, max_length=128)
     reports_to_id: Optional[uuid.UUID] = None
+    calculate_early_overtime: bool = False
 
     @field_validator("schedule_id", mode="before")
     @classmethod
@@ -60,6 +62,7 @@ class UserUpdate(BaseModel):
     salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = Field(None, description="HH:MM (e.g. 09:00)")
     check_out_time: Optional[str] = Field(None, description="HH:MM (e.g. 18:00)")
+    calculate_early_overtime: Optional[bool] = None
     is_on_leave: Optional[bool] = None
     leave_date: Optional[str] = None
     leave_reason: Optional[str] = None
@@ -114,6 +117,7 @@ class UserBrief(BaseModel):
     salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = None
     check_out_time: Optional[str] = None
+    calculate_early_overtime: bool = False
     schedule_name: Optional[str] = None
     salary_schedule_name: Optional[str] = None
     reports_to_id: Optional[uuid.UUID] = None
@@ -139,6 +143,7 @@ class UserOut(UserBase):
     salary_schedule_id: Optional[uuid.UUID] = None
     check_in_time: Optional[str] = None
     check_out_time: Optional[str] = None
+    calculate_early_overtime: bool = False
     schedule_name: Optional[str] = None
     salary_schedule_name: Optional[str] = None
     reports_to_id: Optional[uuid.UUID] = None

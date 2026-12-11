@@ -51,6 +51,7 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
 
   const [isActive, setIsActive] = useState<boolean>(true);
   const [canPlaceOrders, setCanPlaceOrders] = useState<boolean>(false);
+  const [calculateEarlyOvertime, setCalculateEarlyOvertime] = useState<boolean>(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +75,7 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
     setCheckOutTime(user.check_out_time || "");
     setIsActive(user.is_active);
     setCanPlaceOrders(!!user.can_place_wholesale_orders);
+    setCalculateEarlyOvertime(!!user.calculate_early_overtime);
     setError(null);
 
     setShowQuickAddBranch(false);
@@ -351,6 +353,9 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
         payload.schedule_id = selectedScheduleId;
         payload.check_in_time = selectedSched ? selectedSched.check_in_time : checkInTime || null;
         payload.check_out_time = selectedSched ? selectedSched.check_out_time : checkOutTime || null;
+      }
+      if (canManageOrganizational) {
+        payload.calculate_early_overtime = calculateEarlyOvertime;
       }
 
       if (isSuperAdmin) {
@@ -630,6 +635,25 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
               <p className="text-[10px] text-slate-400">
                 10-minute grace buffer applies (max 3 days/month). Late check-in beyond buffer is marked as Half Day Leave.
               </p>
+
+              {canManageOrganizational && (
+                <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 cursor-pointer">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 block">
+                      Calculate Early Check-In Overtime
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Count time checked in before scheduled check-in time as overtime (off by default)
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={calculateEarlyOvertime}
+                    onChange={(e) => setCalculateEarlyOvertime(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                </label>
+              )}
             </div>
           )}
 

@@ -159,6 +159,7 @@ export interface UserBrief {
   salary_schedule_id?: string | null;
   check_in_time?: string | null;
   check_out_time?: string | null;
+  calculate_early_overtime?: boolean;
   schedule_name?: string | null;
   salary_schedule_name?: string | null;
   reports_to_id?: string | null;
@@ -190,6 +191,7 @@ export interface User {
   salary_schedule_id?: string | null;
   check_in_time?: string | null;
   check_out_time?: string | null;
+  calculate_early_overtime?: boolean;
   schedule_name?: string | null;
   salary_schedule_name?: string | null;
   is_purchase_manager?: boolean;
@@ -226,6 +228,7 @@ export interface Branch {
   check_out_wifi_ssid?: string | null;
   overtime_status?: "NONE" | "PENDING" | "APPROVED" | "REJECTED" | "AUTO_CLOSED";
   overtime_hours?: number;
+  early_overtime_hours?: number;
   overtime_requested_at?: string | null;
   overtime_approved_by_id?: string | null;
   overtime_approved_at?: string | null;
@@ -586,7 +589,7 @@ export interface AttendanceRecord {
   id: string;
   user_id: string;
   date: string;
-  check_in_time: string;
+  check_in_time?: string | null;
   check_out_time?: string | null;
   total_hours: number;
   status: "PRESENT" | "CHECKED_IN" | "HALF_DAY" | "LATE" | "ON_LEAVE" | "PAID_LEAVE" | "REJECTED";
@@ -612,6 +615,7 @@ export interface AttendanceRecord {
   check_out_wifi_ssid?: string | null;
   overtime_status?: "NONE" | "PENDING" | "APPROVED" | "REJECTED" | "AUTO_CLOSED";
   overtime_hours?: number;
+  early_overtime_hours?: number;
   overtime_requested_at?: string | null;
   overtime_approved_by_id?: string | null;
   overtime_approved_at?: string | null;
@@ -666,6 +670,15 @@ export interface AttendanceReportResponse {
   skip: number;
   limit: number;
   summary: AttendanceReportSummary;
+}
+
+export interface CheckinQrConfig {
+  id: string;
+  branch_name?: string | null;
+  qr_mode: "DAILY" | "PERMANENT";
+  token: string;
+  active_date: string;
+  updated_at: string;
 }
 
 export type WarrantyStatus =

@@ -31,16 +31,21 @@ import {
   WifiOff,
   ShieldCheck,
   X,
+  QrCode,
+  ScanLine,
+  RefreshCw,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useRealtimeEvent } from "@/context/RealtimeContext";
 import { attendanceApi, branchesApi, departmentsApi, leaveRequestsApi, usersApi, getErrorMessage } from "@/lib/api";
 import { getBrowserLocation, getGoogleMapsUrl } from "@/lib/geolocation";
+import { decodeQrFromImageFile } from "@/lib/qrImageDecoder";
 import {
   AttendanceRecord,
   AttendanceTodayStatus,
   AttendanceReportSummary,
   Branch,
+  CheckinQrConfig,
   Department,
   LeaveRequest,
   UserBrief,
@@ -49,6 +54,8 @@ import {
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { RoleBadge } from "@/components/RoleBadge";
 import { ManageSchedulesModal } from "@/components/ManageSchedulesModal";
+import { CameraBarcodeScanner } from "@/components/CameraBarcodeScanner";
+import { QrCodeSvg } from "@/components/QrCodeSvg";
 
 function formatTime(isoStr?: string | null) {
   if (!isoStr) return "-";
@@ -151,6 +158,28 @@ export default function AttendancePage() {
   const [leaveReqDesc, setLeaveReqDesc] = useState("");
   const [leaveReqPaid, setLeaveReqPaid] = useState(false);
   const [submittingLeaveReq, setSubmittingLeaveReq] = useState(false);
+
+  const isAdminOrSuperAdmin =
+    user?.role === "SUPER_ADMIN" || user?.role === "ADMIN";
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [qrConfig, setQrConfig] = useState<CheckinQrConfig | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrUpdating, setQrUpdating] = useState(false);
+  const [qrSelectedBranch, setQrSelectedBranch] = useState<string>("");
+  const qrParamHandledRef = useRef(false);
+  const iosQrInputRef = useRef<HTMLInputElement | null>(null);
+  const [isIosDevice, setIsIosDevice] = useState(false);
+
+  useEffect(() => {
+    if (typeof navigator !== "undefined") {
+      const ua = navigator.userAgent || "";
+      const ios =
+        /iPad|iPhone|iPod/.test(ua) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      setIsIosDevice(ios);
+    }
+  }, []);
 
   useEffect(() => {
     setLeaveReqDate(new Date().toISOString().split("T")[0]);
@@ -425,13 +454,19 @@ export default function AttendancePage() {
   const handleCheckIn = async () => {
     setIsPunching(true);
     setPunchMessage(null);
+    let lastGeoError: string | null = null;
     try {
       const coords = await getBrowserLocation();
+      lastGeoError = coords.geoError || null;
       const res = await attendanceApi.checkIn({
         note: punchNote.trim() || undefined,
         latitude: coords.latitude,
         longitude: coords.longitude,
         accuracy: coords.accuracy,
+        is_mock_location: coords.isMockLocation,
+        mock_reason: coords.mockReason,
+        altitude: coords.altitude,
+        speed: coords.speed,
       });
       setPunchNote("");
       if (res.approval_status === "PENDING" || res.requires_approval) {
@@ -458,6 +493,157 @@ export default function AttendancePage() {
     } finally {
       setIsPunching(false);
     }
+  };
+
+  const handleQrCheckIn = useCallback(async (rawToken: string) => {
+    setIsPunching(true);
+    setPunchMessage(null);
+    try {
+      const coords = await getBrowserLocation();
+      await attendanceApi.qrCheckIn({
+        qr_token: rawToken,
+        note: punchNote.trim() || undefined,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy: coords.accuracy,
+        is_mock_location: coords.isMockLocation,
+        mock_reason: coords.mockReason,
+        altitude: coords.altitude,
+        speed: coords.speed,
+      });
+      setPunchNote("");
+      setPunchMessage({
+        type: "success",
+        text: "Successfully checked in via QR code!",
+      });
+      await fetchTodayStatus();
+      if (activeTab === "my_history") fetchMyHistory();
+      if (activeTab === "team_report") fetchTeamReport();
+    } catch (err) {
+      setPunchMessage({ type: "error", text: getErrorMessage(err) });
+    } finally {
+      setIsPunching(false);
+    }
+  }, [punchNote, activeTab]);
+
+  useEffect(() => {
+    if (!user || qrParamHandledRef.current || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    let qrToken = params.get("qr");
+    if (qrToken) {
+      window.history.replaceState({}, "", window.location.pathname);
+    } else {
+      try {
+        qrToken = sessionStorage.getItem("pending_qr_checkin");
+      } catch {
+        qrToken = null;
+      }
+    }
+    if (qrToken) {
+      qrParamHandledRef.current = true;
+      try {
+        sessionStorage.removeItem("pending_qr_checkin");
+      } catch {}
+      handleQrCheckIn(qrToken);
+    }
+  }, [user, handleQrCheckIn]);
+
+  const handleIosNativeCameraQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setIsPunching(true);
+    setPunchMessage(null);
+    try {
+      const decoded = await decodeQrFromImageFile(file, true);
+      await handleQrCheckIn(decoded);
+    } catch {
+      setPunchMessage({
+        type: "error",
+        text: "Could not read QR code from photo. Hold your iPhone steady with the QR code centered and try again, or scan directly with the iPhone Camera app.",
+      });
+      setIsPunching(false);
+    }
+  };
+
+  const fetchQrConfig = async (branchOverride?: string) => {
+    if (!isAdminOrSuperAdmin) return;
+    setQrLoading(true);
+    try {
+      const targetBranch =
+        branchOverride !== undefined ? branchOverride : qrSelectedBranch;
+      const cfg = await attendanceApi.getQr(targetBranch || null);
+      setQrConfig(cfg);
+    } catch (err) {
+      setPunchMessage({ type: "error", text: getErrorMessage(err) });
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const handleOpenQrModal = () => {
+    if (!isAdminOrSuperAdmin) return;
+    setShowQrModal(true);
+    fetchQrConfig();
+  };
+
+  const handleToggleQrMode = async (mode: "DAILY" | "PERMANENT") => {
+    if (!isAdminOrSuperAdmin) return;
+    setQrUpdating(true);
+    try {
+      const cfg = await attendanceApi.updateQrMode({
+        qr_mode: mode,
+        branch_name: qrSelectedBranch || null,
+      });
+      setQrConfig(cfg);
+    } catch (err) {
+      setPunchMessage({ type: "error", text: getErrorMessage(err) });
+    } finally {
+      setQrUpdating(false);
+    }
+  };
+
+  const handleRegenerateQr = async () => {
+    if (!isAdminOrSuperAdmin) return;
+    setQrUpdating(true);
+    try {
+      const cfg = await attendanceApi.regenerateQr({
+        branch_name: qrSelectedBranch || null,
+      });
+      setQrConfig(cfg);
+    } catch (err) {
+      setPunchMessage({ type: "error", text: getErrorMessage(err) });
+    } finally {
+      setQrUpdating(false);
+    }
+  };
+
+  const handleDownloadQrPng = () => {
+    const svgEl = document.getElementById("checkin-qr-svg");
+    if (!svgEl) return;
+    const serializer = new XMLSerializer();
+    const svgStr = serializer.serializeToString(svgEl);
+    const blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 600;
+      canvas.height = 600;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const pngUrl = canvas.toDataURL("image/png");
+        const a = document.createElement("a");
+        a.href = pngUrl;
+        a.download = `checkin-qr-${qrConfig?.active_date || "code"}.png`;
+        a.click();
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
   };
 
   // Check Out Handler
@@ -529,46 +715,62 @@ export default function AttendancePage() {
   };
 
   const getStatusBadge = (status: AttendanceRecord["status"]) => {
+    const base =
+      "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-tight whitespace-nowrap border shadow-2xs";
     switch (status) {
       case "CHECKED_IN":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
-            Checked In
+          <span className={`${base} bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/80`}>
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
+            <span>Checked In</span>
           </span>
         );
       case "PRESENT":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            Present
+          <span className={`${base} bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/80`}>
+            <CheckCircle2 className="w-3 h-3 shrink-0" />
+            <span>Present</span>
           </span>
         );
       case "HALF_DAY":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            Half Day Leave
+          <span className={`${base} bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/80`}>
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <span>Half Day Leave</span>
           </span>
         );
       case "LATE":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200">
-            <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-            Late
+          <span className={`${base} bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/80`}>
+            <AlertCircle className="w-3 h-3 shrink-0" />
+            <span>Late</span>
           </span>
         );
       case "ON_LEAVE":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
-            <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            On Leave
+          <span className={`${base} bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/80`}>
+            <Coffee className="w-3 h-3 shrink-0" />
+            <span>On Leave</span>
+          </span>
+        );
+      case "PAID_LEAVE":
+        return (
+          <span className={`${base} bg-teal-50 text-teal-700 border-teal-200/80 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800/80`}>
+            <Coffee className="w-3 h-3 shrink-0" />
+            <span>Paid Leave</span>
+          </span>
+        );
+      case "REJECTED":
+        return (
+          <span className={`${base} bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/80`}>
+            <AlertCircle className="w-3 h-3 shrink-0" />
+            <span>Rejected</span>
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-            {status}
+          <span className={`${base} bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700`}>
+            <span>{String(status).replace(/_/g, " ")}</span>
           </span>
         );
     }
@@ -651,14 +853,26 @@ export default function AttendancePage() {
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowLeaveReqModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 transition cursor-pointer"
-                >
-                  <Coffee className="w-3.5 h-3.5" />
-                  <span>Request Leave</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAdminOrSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleOpenQrModal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>Check-In QR</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowLeaveReqModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 transition cursor-pointer"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                    <span>Request Leave</span>
+                  </button>
+                </div>
               </div>
 
               {/* Off-Network Check-in Alert Banner */}
@@ -868,6 +1082,39 @@ export default function AttendancePage() {
                       : "Check In"}
                   </span>
                 </button>
+              )}
+
+              {/* Scan QR to Check In Button */}
+              {(!todayStatus?.is_checked_in || todayStatus?.is_checked_out) && (
+                <div className="w-full space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowQrScanner(true)}
+                    disabled={isPunching}
+                    className="w-full flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    <span>Scan QR to Check In</span>
+                  </button>
+                  {isIosDevice && (
+                    <label
+                      className={`w-full flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 underline cursor-pointer ${
+                        isPunching ? "opacity-50 pointer-events-none" : ""
+                      }`}
+                    >
+                      <input
+                        ref={iosQrInputRef}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={handleIosNativeCameraQr}
+                        disabled={isPunching}
+                        className="sr-only"
+                      />
+                      <span>Or scan using iPhone Camera photo</span>
+                    </label>
+                  )}
+                </div>
               )}
 
               {/* Status/Error message */}
@@ -1787,6 +2034,157 @@ export default function AttendancePage() {
                     <span>I Understand</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* QR Scanner Modal for Check-In */}
+        <CameraBarcodeScanner
+          isOpen={showQrScanner}
+          qrOnly
+          onClose={() => setShowQrScanner(false)}
+          onScan={(code) => {
+            setShowQrScanner(false);
+            handleQrCheckIn(code);
+          }}
+        />
+
+        {/* Admin / Super Admin Check-In QR Management Modal */}
+        {showQrModal && isAdminOrSuperAdmin && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full shadow-2xl overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-indigo-50/70 dark:bg-indigo-950/30">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300">
+                    <QrCode className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Check-In QR Code
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Visible to Admins &amp; Super Admins only
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal(false)}
+                  className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                {user?.role === "SUPER_ADMIN" && branches.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Branch Scope
+                    </label>
+                    <select
+                      value={qrSelectedBranch}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQrSelectedBranch(val);
+                        fetchQrConfig(val);
+                      }}
+                      className="w-full text-xs px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                    >
+                      <option value="">All Branches (Global QR)</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Daily vs Permanent Toggle */}
+                <div className="flex items-center justify-between gap-2 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl">
+                  <button
+                    type="button"
+                    disabled={qrUpdating || qrLoading}
+                    onClick={() => handleToggleQrMode("DAILY")}
+                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      qrConfig?.qr_mode === "DAILY"
+                        ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs"
+                        : "text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Daily (New Each Day)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={qrUpdating || qrLoading}
+                    onClick={() => handleToggleQrMode("PERMANENT")}
+                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      qrConfig?.qr_mode === "PERMANENT"
+                        ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs"
+                        : "text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Permanent
+                  </button>
+                </div>
+
+                {/* QR Preview */}
+                <div className="flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+                  {qrLoading || !qrConfig ? (
+                    <div className="w-[220px] h-[220px] flex items-center justify-center text-xs text-slate-400">
+                      Loading QR Code...
+                    </div>
+                  ) : (
+                    <>
+                      <div className="p-3 bg-white rounded-2xl shadow-sm border border-slate-100">
+                        <QrCodeSvg
+                          id="checkin-qr-svg"
+                          value={`${
+                            typeof window !== "undefined" ? window.location.origin : ""
+                          }/attendance?qr=${qrConfig.token}`}
+                          size={220}
+                        />
+                      </div>
+                      <div className="mt-3 text-center space-y-1">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                          {qrConfig.qr_mode === "DAILY"
+                            ? `Daily QR • Valid for ${qrConfig.active_date}`
+                            : "Permanent QR • Valid until regenerated"}
+                        </span>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Staff can scan this QR code from the Attendance page or Quick Check-In.
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Actions */}
+                <div className="flex flex-col sm:flex-row items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleRegenerateQr}
+                    disabled={qrUpdating || qrLoading}
+                    className="w-full sm:flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${qrUpdating ? "animate-spin" : ""}`} />
+                    <span>{qrUpdating ? "Generating..." : "Generate New QR Code"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadQrPng}
+                    disabled={!qrConfig || qrLoading}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-center text-slate-400 dark:text-slate-500">
+                  Clicking &ldquo;Generate New QR Code&rdquo; immediately invalidates all previous QR codes.
+                </p>
               </div>
             </div>
           </div>

@@ -75,6 +75,9 @@ class User(Base):
     check_out_time: Mapped[Optional[str]] = mapped_column(
         String(8), nullable=True, comment="HH:MM (e.g. 18:00)"
     )
+    calculate_early_overtime: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, comment="Whether check-in before scheduled time counts as overtime"
+    )
 
     # Salary Schedule
     salary_schedule_id: Mapped[Optional[uuid.UUID]] = mapped_column(

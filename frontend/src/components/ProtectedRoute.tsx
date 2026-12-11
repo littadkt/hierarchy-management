@@ -18,6 +18,15 @@ export const ProtectedRoute: React.FC<{
 
   useEffect(() => {
     if (!loading && !user) {
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const qrParam = params.get("qr");
+        if (qrParam) {
+          try {
+            sessionStorage.setItem("pending_qr_checkin", qrParam);
+          } catch {}
+        }
+      }
       router.push("/login");
     }
   }, [user, loading, router]);

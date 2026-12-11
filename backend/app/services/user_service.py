@@ -230,6 +230,7 @@ class UserService:
             salary_schedule=selected_salary_schedule,
             check_in_time=check_in_time,
             check_out_time=check_out_time,
+            calculate_early_overtime=user_in.calculate_early_overtime,
             reports_to_id=reports_to_id,
             created_by_id=creator.id,
         )
@@ -327,6 +328,9 @@ class UserService:
 
         if "check_out_time" in user_in.model_fields_set and user_in.check_out_time is not None:
             target.check_out_time = user_in.check_out_time.strip() if user_in.check_out_time.strip() else None
+
+        if user_in.calculate_early_overtime is not None and operator.role in [Role.SUPER_ADMIN, Role.ADMIN]:
+            target.calculate_early_overtime = user_in.calculate_early_overtime
 
         if user_in.is_on_leave is not None and operator.role in [Role.SUPER_ADMIN, Role.ADMIN]:
             target.is_on_leave = user_in.is_on_leave
@@ -504,6 +508,9 @@ class UserService:
             target.leave_date = payload.leave_date or today_str
             default_reason = "Marked on paid leave" if payload.is_paid_leave else "Marked on leave"
             target.leave_reason = payload.leave_reason or default_reason
+            # Invalidate active session so user cannot remain logged in on leave day
+            if target.leave_date == today_str:
+                target.active_session_id = None
         else:
             target.leave_date = None
             target.leave_reason = None
@@ -519,16 +526,31 @@ class UserService:
         if payload.is_on_leave:
             leave_status = AttendanceStatus.PAID_LEAVE if payload.is_paid_leave else AttendanceStatus.ON_LEAVE
             note_prefix = "[PAID LEAVE]" if payload.is_paid_leave else "[ON LEAVE]"
+            now_utc = datetime.now(timezone.utc)
             if not att:
                 att = Attendance(
                     user_id=target.id,
                     date=target_date,
-                    check_in_time=datetime.now(timezone.utc),
+                    check_in_time=None,
+                    check_out_time=None,
+                    total_hours=0.0,
                     status=leave_status,
                     check_in_note=f"{note_prefix} {target.leave_reason}",
                 )
                 session.add(att)
             else:
+                # If user had already checked in today, auto-checkout and remove check-in time
+                if att.check_in_time is not None and att.check_out_time is None:
+                    att.check_out_time = now_utc
+                    att.check_out_note = (
+                        f"{att.check_out_note} | [Auto Check-Out] Marked on leave by {operator.full_name}"
+                        if att.check_out_note
+                        else f"[Auto Check-Out] Marked on leave by {operator.full_name}"
+                    )[-250:]
+                att.check_in_time = None
+                att.total_hours = 0.0
+                att.overtime_hours = 0.0
+                att.early_overtime_hours = 0.0
                 att.status = leave_status
                 att.check_in_note = f"{note_prefix} {target.leave_reason}"
 

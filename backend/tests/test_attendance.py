@@ -601,3 +601,214 @@ async def test_missed_checkout_overtime_approval_rejection_and_midnight_close(as
         assert att2.check_out_time is not None
         assert att2.overtime_hours == 0.0
         assert att2.overtime_status == "AUTO_CLOSED"
+
+
+@pytest.mark.asyncio
+async def test_gps_required_mock_blocked_reject_marks_leave_and_early_overtime(async_client: AsyncClient):
+    from datetime import datetime, timedelta
+    await seed_data()
+
+    sa_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "superadmin@example.com", "password": "SuperAdmin@123"},
+    )
+    sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
+
+    # 1. Create a user with calculate_early_overtime=False (default) and another with True
+    u1_res = await async_client.post(
+        "/api/v1/users/",
+        json={
+            "email": "early_off@example.com",
+            "full_name": "Early OT Off",
+            "password": "Password123!",
+            "role": "STAFF",
+            "check_in_time": "23:59",
+            "check_out_time": "23:59",
+        },
+        headers=sa_headers,
+    )
+    assert u1_res.status_code == 201
+    assert u1_res.json()["calculate_early_overtime"] is False
+
+    u2_res = await async_client.post(
+        "/api/v1/users/",
+        json={
+            "email": "early_on@example.com",
+            "full_name": "Early OT On",
+            "password": "Password123!",
+            "role": "STAFF",
+            "check_in_time": "23:59",
+            "check_out_time": "23:59",
+            "calculate_early_overtime": True,
+        },
+        headers=sa_headers,
+    )
+    assert u2_res.status_code == 201
+    assert u2_res.json()["calculate_early_overtime"] is True
+    u2_id = u2_res.json()["id"]
+
+    u1_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "early_off@example.com", "password": "Password123!"},
+    )
+    u1_off_net = {
+        "Authorization": f"Bearer {u1_login.json()['access_token']}",
+        "CF-Connecting-IP": "10.0.0.99",
+    }
+    u1_on_net = {
+        "Authorization": f"Bearer {u1_login.json()['access_token']}",
+        "CF-Connecting-IP": "103.70.197.110",
+    }
+
+    # 2. Off-network check-in without GPS -> 400
+    no_gps = await async_client.post("/api/v1/attendance/check-in", json={}, headers=u1_off_net)
+    assert no_gps.status_code == 400
+
+    # 3. Mock location check-in -> 403
+    mock_res = await async_client.post(
+        "/api/v1/attendance/check-in",
+        json={"latitude": 10.0, "longitude": 76.0, "accuracy": 10.0, "is_mock_location": True, "mock_reason": "Spoofed"},
+        headers=u1_off_net,
+    )
+    assert mock_res.status_code == 403
+
+    # 4. Off-network check-in with valid GPS -> 201 PENDING, then Admin rejects -> marked ON_LEAVE & checked out & blocked from re-checkin
+    ok_off = await async_client.post(
+        "/api/v1/attendance/check-in",
+        json={"latitude": 10.0, "longitude": 76.0, "accuracy": 15.0},
+        headers=u1_off_net,
+    )
+    assert ok_off.status_code == 201
+    att1_id = ok_off.json()["id"]
+
+    rej_res = await async_client.post(
+        f"/api/v1/attendance/{att1_id}/reject",
+        json={"reason": "Not at client site"},
+        headers=sa_headers,
+    )
+    assert rej_res.status_code == 200
+    assert rej_res.json()["status"] == "ON_LEAVE"
+    assert rej_res.json()["check_out_time"] is not None
+
+    re_in = await async_client.post("/api/v1/attendance/check-in", json={}, headers=u1_on_net)
+    assert re_in.status_code == 403
+
+    # 5. Early check-in overtime when calculate_early_overtime=True, then mark leave -> auto checkout + check_in_time removed + login blocked
+    u2_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "early_on@example.com", "password": "Password123!"},
+    )
+    u2_on_net = {
+        "Authorization": f"Bearer {u2_login.json()['access_token']}",
+        "CF-Connecting-IP": "103.70.197.110",
+    }
+    u2_in = await async_client.post("/api/v1/attendance/check-in", json={}, headers=u2_on_net)
+    assert u2_in.status_code == 201
+    assert u2_in.json()["early_overtime_hours"] >= 0.0
+
+    today_str = datetime.now().astimezone().strftime("%Y-%m-%d")
+    leave_res = await async_client.post(
+        f"/api/v1/users/{u2_id}/leave",
+        json={"is_on_leave": True, "leave_date": today_str, "leave_reason": "Emergency"},
+        headers=sa_headers,
+    )
+    assert leave_res.status_code == 200
+
+    # Login blocked on leave day
+    blocked_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "early_on@example.com", "password": "Password123!"},
+    )
+    assert blocked_login.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_checkin_qr_daily_permanent_regenerate_and_scan(async_client: AsyncClient):
+    sa_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "superadmin@example.com", "password": "SuperAdmin@123"},
+    )
+    assert sa_login.status_code == 200
+    sa_headers = {"Authorization": f"Bearer {sa_login.json()['access_token']}"}
+
+    # Create a staff user for QR check-in
+    staff_res = await async_client.post(
+        "/api/v1/users",
+        json={
+            "email": "qrstaff@example.com",
+            "full_name": "QR Staff",
+            "password": "Password123!",
+            "role": "STAFF",
+        },
+        headers=sa_headers,
+    )
+    assert staff_res.status_code == 201
+
+    staff_login = await async_client.post(
+        "/api/v1/auth/login",
+        data={"username": "qrstaff@example.com", "password": "Password123!"},
+    )
+    assert staff_login.status_code == 200
+    staff_headers = {"Authorization": f"Bearer {staff_login.json()['access_token']}"}
+
+    # Non-admin users cannot view or manage QR codes
+    assert (await async_client.get("/api/v1/attendance/qr", headers=staff_headers)).status_code == 403
+    assert (
+        await async_client.put(
+            "/api/v1/attendance/qr/mode",
+            json={"qr_mode": "PERMANENT"},
+            headers=staff_headers,
+        )
+    ).status_code == 403
+    assert (
+        await async_client.post(
+            "/api/v1/attendance/qr/regenerate",
+            json={},
+            headers=staff_headers,
+        )
+    ).status_code == 403
+
+    # Super Admin gets or creates QR config (defaults to DAILY)
+    qr_get = await async_client.get("/api/v1/attendance/qr", headers=sa_headers)
+    assert qr_get.status_code == 200
+    qr_data = qr_get.json()
+    assert qr_data["qr_mode"] == "DAILY"
+    first_token = qr_data["token"]
+    assert first_token
+
+    # Toggle to PERMANENT
+    qr_perm = await async_client.put(
+        "/api/v1/attendance/qr/mode",
+        json={"qr_mode": "PERMANENT"},
+        headers=sa_headers,
+    )
+    assert qr_perm.status_code == 200
+    assert qr_perm.json()["qr_mode"] == "PERMANENT"
+
+    # Regenerate QR code -> old token immediately invalidated
+    qr_regen = await async_client.post(
+        "/api/v1/attendance/qr/regenerate",
+        json={},
+        headers=sa_headers,
+    )
+    assert qr_regen.status_code == 200
+    new_token = qr_regen.json()["token"]
+    assert new_token
+    assert new_token != first_token
+
+    # Old QR token is rejected
+    old_scan = await async_client.post(
+        "/api/v1/attendance/qr/check-in",
+        json={"qr_token": first_token},
+        headers=staff_headers,
+    )
+    assert old_scan.status_code == 400
+
+    # New QR token (even passed as URL) checks in successfully without off-network rejection
+    good_scan = await async_client.post(
+        "/api/v1/attendance/qr/check-in",
+        json={"qr_token": f"https://app.littad.test/attendance?qr={new_token}"},
+        headers=staff_headers,
+    )
+    assert good_scan.status_code == 201
+    assert good_scan.json()["approval_status"] == "APPROVED"

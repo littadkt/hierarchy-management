@@ -20,11 +20,13 @@ import {
   UserCheck,
   ShieldCheck,
   Lock,
+  ImagePlus,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { inventoryApi, purchaseApi, getErrorMessage } from "@/lib/api";
 import { InventoryItem, UserBrief } from "@/lib/types";
 import { CameraBarcodeScanner } from "./CameraBarcodeScanner";
+import { decodeQrFromImageFile } from "@/lib/qrImageDecoder";
 
 interface ScanPurchaseRequestModalProps {
   isOpen: boolean;
@@ -152,6 +154,20 @@ export const ScanPurchaseRequestModal: React.FC<ScanPurchaseRequestModalProps> =
     setCode(scannedCode);
     handleLookup(scannedCode, true);
     setIsCameraOpen(false);
+  };
+
+  const handlePhotoBarcodeScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setError(null);
+    try {
+      const decoded = await decodeQrFromImageFile(file, false);
+      setCode(decoded);
+      handleLookup(decoded, true);
+    } catch {
+      setError("Could not detect a barcode in that photo. Try holding the camera steady or use the live Camera scanner.");
+    }
   };
 
   const handleLookup = async (codeToLookup?: string, isExplicit = false) => {
@@ -401,6 +417,20 @@ export const ScanPurchaseRequestModal: React.FC<ScanPurchaseRequestModalProps> =
                   <Camera className="w-4 h-4" />
                   <span className="hidden sm:inline">Camera</span>
                 </button>
+                <label
+                  className="px-3 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors shrink-0 cursor-pointer"
+                  title="Capture barcode photo using native iPhone Camera"
+                >
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handlePhotoBarcodeScan}
+                    className="sr-only"
+                  />
+                  <ImagePlus className="w-4 h-4" />
+                  <span className="hidden sm:inline">Photo</span>
+                </label>
                 <button
                   type="button"
                   onClick={() => handleLookup(code, true)}

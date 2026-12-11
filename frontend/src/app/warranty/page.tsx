@@ -141,27 +141,27 @@ export default function WarrantyPage() {
       case "RECEIVED":
         return {
           label: "Received",
-          bg: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border-amber-300 dark:border-amber-800",
+          bg: "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/80 whitespace-nowrap shadow-2xs",
         };
       case "SEND_TO_COMPANY":
         return {
           label: "Send to Company",
-          bg: "bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300 border-purple-300 dark:border-purple-800",
+          bg: "bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200/80 dark:border-purple-800/80 whitespace-nowrap shadow-2xs",
         };
       case "WARRANTY_COMPLETED":
         return {
           label: "Warranty Completed",
-          bg: "bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 border-blue-300 dark:border-blue-800",
+          bg: "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/80 whitespace-nowrap shadow-2xs",
         };
       case "REJECTED":
         return {
           label: "Rejected",
-          bg: "bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border-rose-300 dark:border-rose-800",
+          bg: "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border-rose-200/80 dark:border-rose-800/80 whitespace-nowrap shadow-2xs",
         };
       case "DELIVERED":
         return {
           label: "Delivered",
-          bg: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800",
+          bg: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/80 whitespace-nowrap shadow-2xs",
         };
     }
   };

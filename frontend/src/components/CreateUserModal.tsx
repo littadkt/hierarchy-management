@@ -67,6 +67,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
   const [newSchedOutTime, setNewSchedOutTime] = useState("18:00");
   const [quickCreatingSchedule, setQuickCreatingSchedule] = useState(false);
   const [salaryScheduleId, setSalaryScheduleId] = useState<string | null>(null);
+  const [calculateEarlyOvertime, setCalculateEarlyOvertime] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +118,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
     if (!schedId) {
       setCheckInTime("");
       setCheckOutTime("");
+      setCalculateEarlyOvertime(false);
       return;
     }
     const found = schedules.find((s) => s.id === schedId);
@@ -340,6 +342,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
         salary_schedule_id: salaryScheduleId || undefined,
         check_in_time: selectedSched?.check_in_time || checkInTime || undefined,
         check_out_time: selectedSched?.check_out_time || checkOutTime || undefined,
+        calculate_early_overtime: calculateEarlyOvertime,
       });
       onUserCreated();
       onClose();
@@ -352,6 +355,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
       setSelectedScheduleId("");
       setCheckInTime("");
       setCheckOutTime("");
+      setCalculateEarlyOvertime(false);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -585,6 +589,23 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
             <p className="text-[10px] text-slate-400">
               10-minute grace buffer applies (max 3 days/month). Late check-in beyond buffer is marked as Half Day Leave.
             </p>
+
+            <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800/60 cursor-pointer">
+              <div>
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 block">
+                  Calculate Early Check-In Overtime
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  Count time checked in before scheduled check-in time as overtime (off by default)
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={calculateEarlyOvertime}
+                onChange={(e) => setCalculateEarlyOvertime(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+            </label>
           </div>
 
           {/* Salary Schedule Section */}

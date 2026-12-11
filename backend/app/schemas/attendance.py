@@ -14,6 +14,10 @@ class CheckInRequest(BaseModel):
     accuracy: Optional[float] = Field(None, description="GPS accuracy in meters")
     wifi_ssid: Optional[str] = Field(None, max_length=100, description="Connected Wi-Fi SSID name (if available from native client)")
     client_ip: Optional[str] = Field(None, max_length=100, description="Deprecated; ignored server-side for network security")
+    is_mock_location: Optional[bool] = Field(False, description="Client-detected mock/spoofed location flag")
+    mock_reason: Optional[str] = Field(None, max_length=255, description="Reason if mock location was detected")
+    altitude: Optional[float] = Field(None, description="GPS altitude")
+    speed: Optional[float] = Field(None, description="GPS speed in m/s")
 
 
 class CheckOutRequest(BaseModel):
@@ -33,7 +37,7 @@ class AttendanceOut(BaseModel):
     id: uuid.UUID
     user_id: uuid.UUID
     date: str
-    check_in_time: datetime
+    check_in_time: Optional[datetime] = None
     check_out_time: Optional[datetime] = None
     total_hours: float = 0.0
     status: str
@@ -59,6 +63,7 @@ class AttendanceOut(BaseModel):
     check_out_wifi_ssid: Optional[str] = None
     overtime_status: str = "NONE"
     overtime_hours: float = 0.0
+    early_overtime_hours: float = 0.0
     overtime_requested_at: Optional[datetime] = None
     overtime_approved_by_id: Optional[uuid.UUID] = None
     overtime_approved_at: Optional[datetime] = None
@@ -99,3 +104,35 @@ class AttendanceReportResponse(BaseModel):
     skip: int
     limit: int
     summary: AttendanceReportSummary
+
+
+class CheckinQrOut(BaseModel):
+    id: uuid.UUID
+    branch_name: Optional[str] = None
+    qr_mode: str = "DAILY"
+    token: str
+    active_date: Optional[str] = None
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CheckinQrModeUpdate(BaseModel):
+    qr_mode: str = Field(..., pattern=r"^(DAILY|PERMANENT)$", description="DAILY or PERMANENT")
+    branch_name: Optional[str] = None
+
+
+class CheckinQrRegenerateRequest(BaseModel):
+    branch_name: Optional[str] = None
+
+
+class QrCheckInRequest(BaseModel):
+    qr_token: str = Field(..., min_length=1, max_length=512)
+    note: Optional[str] = Field(None, max_length=255)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+    is_mock_location: Optional[bool] = False
+    mock_reason: Optional[str] = Field(None, max_length=255)
+    altitude: Optional[float] = None
+    speed: Optional[float] = None

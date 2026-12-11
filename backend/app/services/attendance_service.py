@@ -2,7 +2,9 @@ from datetime import datetime, timezone
 import io
 import ipaddress
 import logging
+import secrets
 import socket
+from urllib.parse import parse_qs, urlparse
 from typing import Any, List, Optional, Tuple, cast
 import uuid
 from fastapi import HTTPException, status
@@ -10,7 +12,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
-from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
@@ -18,6 +20,7 @@ from app.core.broadcaster import broadcaster
 from app.core.config import settings
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.branch import Branch
+from app.models.checkin_qr import CheckinQrConfig
 from app.models.user import Role, User
 from app.schemas.attendance import (
     AttendanceOut,
@@ -313,13 +316,15 @@ class AttendanceService:
             )
 
         now = datetime.now(timezone.utc)
-        if record.check_out_time:
-            worked = int((record.check_out_time - record.check_in_time).total_seconds())
+        if not record.check_in_time:
+            worked = 0
+        elif record.check_out_time:
+            worked = max(0, int((record.check_out_time - record.check_in_time).total_seconds()))
         else:
             worked = max(0, int((now - record.check_in_time).total_seconds()))
 
         return AttendanceTodayStatus(
-            is_checked_in=True,
+            is_checked_in=bool(record.check_in_time),
             is_checked_out=record.check_out_time is not None,
             record=AttendanceOut.model_validate(record),
             worked_seconds=worked,
@@ -457,17 +462,65 @@ class AttendanceService:
         longitude: Optional[float] = None,
         accuracy: Optional[float] = None,
         wifi_ssid: Optional[str] = None,
+        is_mock_location: bool = False,
+        mock_reason: Optional[str] = None,
+        speed: Optional[float] = None,
+        qr_verified: bool = False,
     ) -> Attendance:
         today = AttendanceService.get_today_date_str()
         now_utc = datetime.now(timezone.utc)
         now_local = datetime.now().astimezone()
 
-        requires_approval, effective_allowed_ips, effective_ssid = (
-            await AttendanceService._evaluate_network_restriction(
-                session, user, ip_address=ip_address, wifi_ssid=wifi_ssid
+        # 1. Block check-in if user is marked on leave for today
+        if user.is_on_leave and (not user.leave_date or user.leave_date == today):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are marked on leave today and cannot check in.",
             )
-        )
-        approval_status = "PENDING" if requires_approval else "APPROVED"
+
+        # 2. Block mock / spoofed GPS locations
+        if is_mock_location:
+            logger.warning(f"Blocked mock-location check-in for user {user.email}: {mock_reason}")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Check-in blocked: Mock or spoofed location detected ({mock_reason or 'spoofed GPS'}). Please disable any mock location apps or extensions.",
+            )
+        if latitude is not None and longitude is not None:
+            if (latitude == 0.0 and longitude == 0.0) or abs(latitude) > 90 or abs(longitude) > 180:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Check-in blocked: Invalid GPS coordinates detected.",
+                )
+            if accuracy is not None and accuracy <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Check-in blocked: Invalid GPS accuracy (mock location suspected).",
+                )
+            if speed is not None and speed > 150:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Check-in blocked: Unrealistic movement speed (mock location suspected).",
+                )
+
+        if qr_verified:
+            requires_approval = False
+            effective_allowed_ips = None
+            effective_ssid = None
+            approval_status = "APPROVED"
+        else:
+            requires_approval, effective_allowed_ips, effective_ssid = (
+                await AttendanceService._evaluate_network_restriction(
+                    session, user, ip_address=ip_address, wifi_ssid=wifi_ssid
+                )
+            )
+            approval_status = "PENDING" if requires_approval else "APPROVED"
+
+        # 3. Require GPS location when checking in from outside the allowed Wi-Fi network
+        if requires_approval and (latitude is None or longitude is None):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="GPS location is required when checking in outside the office Wi-Fi network. Please turn on location/GPS and allow location access.",
+            )
 
         stmt = (
             select(Attendance)
@@ -477,10 +530,15 @@ class AttendanceService:
         record = (await session.execute(stmt)).scalar_one_or_none()
 
         if record:
-            if record.check_out_time is None:
+            if record.status in (AttendanceStatus.ON_LEAVE, AttendanceStatus.PAID_LEAVE) or record.approval_status == "REJECTED":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Your check-in was rejected or you are marked on leave for today, so you cannot check in.",
+                )
+            if record.check_out_time is None and record.check_in_time is not None:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"You are already checked in today at {record.check_in_time.strftime('%I:%M %p')}.",
+                    detail=f"You are already checked in today at {record.check_in_time.astimezone().strftime('%I:%M %p')}.",
                 )
             # Re-opening / Resuming attendance session
             record.check_out_time = None
@@ -532,6 +590,7 @@ class AttendanceService:
             is_buffer_used = False
             is_late = False
             late_minutes = 0
+            early_overtime_hours = 0.0
             initial_status = AttendanceStatus.CHECKED_IN
             check_note_parts = []
             if note and note.strip():
@@ -549,6 +608,16 @@ class AttendanceService:
                         is_buffer_used = False
                         is_late = False
                         late_minutes = 0
+                        if u_loaded.calculate_early_overtime:
+                            sched_in_local = datetime(
+                                now_local.year, now_local.month, now_local.day,
+                                int(parts[0]), int(parts[1]), 0, tzinfo=now_local.tzinfo
+                            )
+                            sched_in_utc = sched_in_local.astimezone(timezone.utc)
+                            if now_utc < sched_in_utc:
+                                early_overtime_hours = round(
+                                    (sched_in_utc - now_utc).total_seconds() / 3600.0, 2
+                                )
                     elif 0 < diff <= buffer_mins:
                         # Within 10-minute grace buffer
                         current_month_prefix = today[:7]
@@ -620,6 +689,7 @@ class AttendanceService:
                 longitude=longitude,
                 accuracy=accuracy,
                 wifi_ssid=wifi_ssid,
+                early_overtime_hours=early_overtime_hours,
             )
             session.add(record)
 
@@ -1741,8 +1811,8 @@ class AttendanceService:
 
         for r_idx, att in enumerate(records, start=2):
             u = att.user
-            in_str = att.check_in_time.strftime("%I:%M %p") if att.check_in_time else "—"
-            out_str = att.check_out_time.strftime("%I:%M %p") if att.check_out_time else "Currently Active"
+            in_str = att.check_in_time.astimezone().strftime("%I:%M %p") if att.check_in_time else "—"
+            out_str = att.check_out_time.astimezone().strftime("%I:%M %p") if att.check_out_time else "Currently Active"
             sched_shift = (
                 f"{att.schedule_check_in} - {att.schedule_check_out}"
                 if att.schedule_check_in and att.schedule_check_out
@@ -2237,6 +2307,23 @@ class AttendanceService:
         record.rejection_reason = clean_reason
         record.approved_by_id = admin_user.id
         record.approved_at = now_utc
+        record.status = AttendanceStatus.ON_LEAVE
+        record.total_hours = 0.0
+        record.overtime_hours = 0.0
+        record.early_overtime_hours = 0.0
+        if record.check_out_time is None:
+            record.check_out_time = now_utc
+            record.check_out_note = (
+                f"{record.check_out_note} | [Check-In Rejected - Marked On Leave]"
+                if record.check_out_note
+                else "[Check-In Rejected - Marked On Leave]"
+            )[-250:]
+        if record.user:
+            today_str = AttendanceService.get_today_date_str()
+            if record.date == today_str:
+                record.user.is_on_leave = True
+                record.user.leave_date = record.date
+                record.user.leave_reason = clean_reason
         record.updated_at = now_utc
 
         await session.commit()
@@ -2555,3 +2642,227 @@ class AttendanceService:
             },
         )
         return record
+
+    _qr_table_ready: bool = False
+
+    @staticmethod
+    async def _ensure_qr_table(session: AsyncSession) -> None:
+        if AttendanceService._qr_table_ready:
+            return
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS checkin_qr_configs (
+                    id UUID PRIMARY KEY,
+                    branch_name VARCHAR(100) UNIQUE,
+                    qr_mode VARCHAR(20) NOT NULL DEFAULT 'DAILY',
+                    token VARCHAR(128) NOT NULL UNIQUE,
+                    active_date VARCHAR(10),
+                    updated_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+        )
+        await session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_checkin_qr_configs_token ON checkin_qr_configs (token);"
+            )
+        )
+        await session.commit()
+        AttendanceService._qr_table_ready = True
+
+    @staticmethod
+    def _resolve_qr_branch(current_user: User, branch_name: str | None = None) -> str | None:
+        if current_user.role == Role.SUPER_ADMIN:
+            cleaned = (branch_name or "").strip()
+            return cleaned or None
+        user_branch = (current_user.branch or "").strip()
+        return user_branch or None
+
+    @staticmethod
+    async def get_or_create_checkin_qr(
+        session: AsyncSession,
+        current_user: User,
+        branch_name: str | None = None,
+    ) -> CheckinQrConfig:
+        if current_user.role not in (Role.SUPER_ADMIN, Role.ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can view or manage check-in QR codes.",
+            )
+
+        await AttendanceService._ensure_qr_table(session)
+        resolved_branch = AttendanceService._resolve_qr_branch(current_user, branch_name)
+        today_str = AttendanceService.get_today_date_str()
+
+        if resolved_branch is None:
+            stmt = select(CheckinQrConfig).where(CheckinQrConfig.branch_name.is_(None))
+        else:
+            stmt = select(CheckinQrConfig).where(CheckinQrConfig.branch_name == resolved_branch)
+
+        result = await session.execute(stmt)
+        config = result.scalars().first()
+
+        if not config:
+            config = CheckinQrConfig(
+                branch_name=resolved_branch,
+                qr_mode="DAILY",
+                token=secrets.token_urlsafe(24),
+                active_date=today_str,
+                updated_by_id=current_user.id,
+            )
+            session.add(config)
+            await session.commit()
+            await session.refresh(config)
+            return config
+
+        if config.qr_mode == "DAILY" and config.active_date != today_str:
+            config.token = secrets.token_urlsafe(24)
+            config.active_date = today_str
+            config.updated_by_id = current_user.id
+            await session.commit()
+            await session.refresh(config)
+
+        return config
+
+    @staticmethod
+    async def update_checkin_qr_mode(
+        session: AsyncSession,
+        current_user: User,
+        qr_mode: str,
+        branch_name: str | None = None,
+    ) -> CheckinQrConfig:
+        if current_user.role not in (Role.SUPER_ADMIN, Role.ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can update QR code settings.",
+            )
+
+        normalized_mode = (qr_mode or "").strip().upper()
+        if normalized_mode not in ("DAILY", "PERMANENT"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="qr_mode must be either 'DAILY' or 'PERMANENT'.",
+            )
+
+        config = await AttendanceService.get_or_create_checkin_qr(
+            session=session,
+            current_user=current_user,
+            branch_name=branch_name,
+        )
+        today_str = AttendanceService.get_today_date_str()
+        mode_changed = config.qr_mode != normalized_mode
+        config.qr_mode = normalized_mode
+        config.updated_by_id = current_user.id
+
+        if normalized_mode == "DAILY" and (mode_changed or config.active_date != today_str):
+            config.token = secrets.token_urlsafe(24)
+            config.active_date = today_str
+
+        await session.commit()
+        await session.refresh(config)
+        return config
+
+    @staticmethod
+    async def regenerate_checkin_qr(
+        session: AsyncSession,
+        current_user: User,
+        branch_name: str | None = None,
+    ) -> CheckinQrConfig:
+        if current_user.role not in (Role.SUPER_ADMIN, Role.ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admins and Super Admins can generate a new QR code.",
+            )
+
+        config = await AttendanceService.get_or_create_checkin_qr(
+            session=session,
+            current_user=current_user,
+            branch_name=branch_name,
+        )
+        config.token = secrets.token_urlsafe(24)
+        config.active_date = AttendanceService.get_today_date_str()
+        config.updated_by_id = current_user.id
+        await session.commit()
+        await session.refresh(config)
+        return config
+
+    @staticmethod
+    def _extract_qr_token(raw_value: str) -> str:
+        text_val = (raw_value or "").strip()
+        if not text_val:
+            return ""
+        if "://" in text_val or "?" in text_val:
+            try:
+                parsed = urlparse(text_val)
+                qs = parse_qs(parsed.query)
+                if "qr" in qs and qs["qr"]:
+                    return qs["qr"][0].strip()
+                if "token" in qs and qs["token"]:
+                    return qs["token"][0].strip()
+            except Exception:
+                pass
+        if text_val.startswith("LITTAD_QR:"):
+            return text_val[len("LITTAD_QR:"):].strip()
+        return text_val
+
+    @staticmethod
+    async def check_in_with_qr(
+        session: AsyncSession,
+        user: User,
+        qr_token: str,
+        note: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        accuracy: Optional[float] = None,
+        is_mock_location: bool = False,
+        mock_reason: Optional[str] = None,
+        speed: Optional[float] = None,
+    ) -> Attendance:
+        await AttendanceService._ensure_qr_table(session)
+        extracted = AttendanceService._extract_qr_token(qr_token)
+        if not extracted:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or empty QR code.",
+            )
+
+        result = await session.execute(
+            select(CheckinQrConfig).where(CheckinQrConfig.token == extracted)
+        )
+        config = result.scalars().first()
+        if not config:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired check-in QR code. Please scan the latest QR code.",
+            )
+
+        today_str = AttendanceService.get_today_date_str()
+        if config.qr_mode == "DAILY" and config.active_date != today_str:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This daily QR code has expired. Please scan today's QR code.",
+            )
+
+        if config.branch_name and (user.branch or "").strip().lower() != config.branch_name.strip().lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This QR code is only valid for branch '{config.branch_name}'.",
+            )
+
+        return await AttendanceService.check_in(
+            session=session,
+            user=user,
+            note=note,
+            ip_address=ip_address,
+            latitude=latitude,
+            longitude=longitude,
+            accuracy=accuracy,
+            is_mock_location=is_mock_location,
+            mock_reason=mock_reason,
+            speed=speed,
+            qr_verified=True,
+        )

@@ -1468,7 +1468,7 @@ export default function ApprovalsPage() {
                             {item.date}
                           </div>
                           <div className="text-slate-400">
-                            {new Date(punchTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            {punchTime ? new Date(punchTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—"}
                           </div>
                         </td>
 
@@ -2040,7 +2040,7 @@ export default function ApprovalsPage() {
                         </td>
                         <td className="py-3.5 px-4 text-[11px] font-mono">
                           <div>
-                            In: {new Date(item.check_in_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            In: {item.check_in_time ? new Date(item.check_in_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—"}
                           </div>
                           <div className={item.check_out_time ? "text-slate-600 dark:text-slate-300" : "text-amber-600 dark:text-amber-400 font-semibold"}>
                             Out: {item.check_out_time

@@ -1,5 +1,6 @@
 from app.models.notification import Notification
 from app.models.attendance import Attendance, AttendanceStatus
+from app.models.checkin_qr import CheckinQrConfig
 from app.models.leave_request import LeaveRequest
 from app.models.schedule import TimeSchedule
 from app.models.salary_schedule import SalarySchedule
@@ -35,6 +36,7 @@ __all__ = [
     "Notification",
     "Attendance",
     "AttendanceStatus",
+    "CheckinQrConfig",
     "LeaveRequest",
     "TimeSchedule",
     "SalarySchedule",

@@ -6,6 +6,7 @@ import {
   BackupItem,
   BackupStatus,
   Branch,
+  CheckinQrConfig,
   Department,
   BulkDeleteInventoryResult,
   BulkDeleteProductsResult,
@@ -207,6 +208,7 @@ export const usersApi = {
     salary_schedule_id?: string | null;
     check_in_time?: string | null;
     check_out_time?: string | null;
+    calculate_early_overtime?: boolean;
   }): Promise<User> => {
     const response = await api.post("/users", data);
     return response.data;
@@ -226,6 +228,7 @@ export const usersApi = {
       salary_schedule_id?: string | null;
       check_in_time?: string | null;
       check_out_time?: string | null;
+      calculate_early_overtime?: boolean;
       can_place_wholesale_orders?: boolean;
     }>
   ): Promise<User> => {
@@ -1073,11 +1076,48 @@ export const attendanceApi = {
           accuracy?: number | null;
           wifi_ssid?: string | null;
           client_ip?: string | null;
+          is_mock_location?: boolean;
+          mock_reason?: string | null;
+          altitude?: number | null;
+          speed?: number | null;
         }
       | string
   ): Promise<AttendanceRecord> => {
     const body = typeof payload === "string" ? { note: payload } : payload || {};
     const response = await api.post("/attendance/check-in", body);
+    return response.data;
+  },
+  getQr: async (branchName?: string | null): Promise<CheckinQrConfig> => {
+    const response = await api.get("/attendance/qr", {
+      params: branchName ? { branch_name: branchName } : undefined,
+    });
+    return response.data;
+  },
+  updateQrMode: async (payload: {
+    qr_mode: "DAILY" | "PERMANENT";
+    branch_name?: string | null;
+  }): Promise<CheckinQrConfig> => {
+    const response = await api.put("/attendance/qr/mode", payload);
+    return response.data;
+  },
+  regenerateQr: async (payload?: {
+    branch_name?: string | null;
+  }): Promise<CheckinQrConfig> => {
+    const response = await api.post("/attendance/qr/regenerate", payload || {});
+    return response.data;
+  },
+  qrCheckIn: async (payload: {
+    qr_token: string;
+    note?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    accuracy?: number | null;
+    is_mock_location?: boolean;
+    mock_reason?: string | null;
+    altitude?: number | null;
+    speed?: number | null;
+  }): Promise<AttendanceRecord> => {
+    const response = await api.post("/attendance/qr/check-in", payload);
     return response.data;
   },
   getPendingApprovals: async (params?: { branch?: string }): Promise<AttendanceRecord[]> => {
@@ -1113,6 +1153,10 @@ export const attendanceApi = {
           accuracy?: number | null;
           wifi_ssid?: string | null;
           client_ip?: string | null;
+          is_mock_location?: boolean;
+          mock_reason?: string | null;
+          altitude?: number | null;
+          speed?: number | null;
         }
       | string
   ): Promise<AttendanceRecord> => {

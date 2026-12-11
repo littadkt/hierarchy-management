@@ -48,9 +48,10 @@ export const PurchaseStatusBadge: React.FC<PurchaseStatusBadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${classes} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-tight whitespace-nowrap border shadow-2xs ${classes} ${className}`}
     >
-      {label}
+      <span className="w-1.5 h-1.5 rounded-full bg-current opacity-75 shrink-0" />
+      <span>{label}</span>
     </span>
   );
 };

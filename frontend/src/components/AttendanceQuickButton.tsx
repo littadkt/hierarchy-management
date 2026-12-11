@@ -114,14 +114,20 @@ export const AttendanceQuickButton: React.FC = () => {
     if (!modalType) return;
     setSubmitting(true);
     setError(null);
+    let lastGeoError: string | null = null;
     try {
       if (modalType === "CHECK_IN") {
         const coords = await getBrowserLocation();
+        lastGeoError = coords.geoError || null;
         const res = await attendanceApi.checkIn({
           note: note.trim() || undefined,
           latitude: coords.latitude,
           longitude: coords.longitude,
           accuracy: coords.accuracy,
+          is_mock_location: coords.isMockLocation,
+          mock_reason: coords.mockReason,
+          altitude: coords.altitude,
+          speed: coords.speed,
         });
 
         setModalType(null);
@@ -162,7 +168,8 @@ export const AttendanceQuickButton: React.FC = () => {
       }
       await fetchStatus();
     } catch (err) {
-      setError(getErrorMessage(err));
+      const msg = getErrorMessage(err);
+      setError(lastGeoError && msg.toLowerCase().includes("gps") ? `${msg} (${lastGeoError})` : msg);
     } finally {
       setSubmitting(false);
     }

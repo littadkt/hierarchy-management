@@ -14,6 +14,10 @@ from app.schemas.attendance import (
     CheckInApprovalDecision,
     CheckInRequest,
     CheckOutRequest,
+    CheckinQrModeUpdate,
+    CheckinQrOut,
+    CheckinQrRegenerateRequest,
+    QrCheckInRequest,
 )
 from app.schemas.schedule import BufferStatusOut
 from app.services.attendance_service import AttendanceService
@@ -65,6 +69,9 @@ async def check_in(
     lng = payload.longitude if payload else None
     acc = payload.accuracy if payload else None
     ssid = payload.wifi_ssid if payload else None
+    is_mock = bool(payload.is_mock_location) if payload else False
+    mock_reason = payload.mock_reason if payload else None
+    speed = payload.speed if payload else None
 
     return await AttendanceService.check_in(
         session=session,
@@ -75,6 +82,9 @@ async def check_in(
         longitude=lng,
         accuracy=acc,
         wifi_ssid=ssid,
+        is_mock_location=is_mock,
+        mock_reason=mock_reason,
+        speed=speed,
     )
 
 
@@ -245,4 +255,61 @@ async def export_attendance_report(
         content=excel_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/qr", response_model=CheckinQrOut)
+async def get_checkin_qr(
+    branch_name: Optional[str] = Query(None, description="Optional branch name (Super Admin only)"),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Get active check-in QR code configuration (Admins & Super Admins only)."""
+    return await AttendanceService.get_or_create_checkin_qr(session, current_user, branch_name)
+
+
+@router.put("/qr/mode", response_model=CheckinQrOut)
+async def update_checkin_qr_mode(
+    payload: CheckinQrModeUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Toggle check-in QR code mode between DAILY and PERMANENT (Admins & Super Admins only)."""
+    return await AttendanceService.update_checkin_qr_mode(
+        session, current_user, payload.qr_mode, payload.branch_name
+    )
+
+
+@router.post("/qr/regenerate", response_model=CheckinQrOut)
+async def regenerate_checkin_qr(
+    payload: Optional[CheckinQrRegenerateRequest] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Generate a new check-in QR code and invalidate all previous ones (Admins & Super Admins only)."""
+    branch_name = payload.branch_name if payload else None
+    return await AttendanceService.regenerate_checkin_qr(session, current_user, branch_name)
+
+
+@router.post("/qr/check-in", response_model=AttendanceOut, status_code=status.HTTP_201_CREATED)
+async def qr_check_in(
+    request: Request,
+    payload: QrCheckInRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Check in by scanning the active office QR code."""
+    ip_addr = get_client_ip(request)
+    return await AttendanceService.check_in_with_qr(
+        session=session,
+        user=current_user,
+        qr_token=payload.qr_token,
+        note=payload.note,
+        ip_address=ip_addr,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy=payload.accuracy,
+        is_mock_location=bool(payload.is_mock_location),
+        mock_reason=payload.mock_reason,
+        speed=payload.speed,
     )

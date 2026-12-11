@@ -36,8 +36,8 @@ class Attendance(Base):
     date: Mapped[str] = mapped_column(
         String(10), nullable=False, index=True, comment="YYYY-MM-DD"
     )
-    check_in_time: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
+    check_in_time: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     check_out_time: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -125,6 +125,9 @@ class Attendance(Base):
     )
     overtime_hours: Mapped[float] = mapped_column(
         Float, default=0.0, nullable=False, comment="Approved overtime hours beyond scheduled check-out"
+    )
+    early_overtime_hours: Mapped[float] = mapped_column(
+        Float, default=0.0, nullable=False, comment="Overtime hours worked before scheduled check-in (when enabled for user)"
     )
     overtime_requested_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
