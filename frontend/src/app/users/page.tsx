@@ -590,7 +590,7 @@ export default function UsersPage() {
                                 onClick={() => handleToggleLeave(u, false)}
                                 title={
                                   u.is_on_leave
-                                    ? "User is marked on leave. Click to remove leave."
+                                    ? "User is marked on leave. Click to mark as unleave."
                                     : "Mark this user as on leave"
                                 }
                                 className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 ${
@@ -600,7 +600,7 @@ export default function UsersPage() {
                                 }`}
                               >
                                 <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                <span>{u.is_on_leave ? "On Leave" : "Mark Leave"}</span>
+                                <span>{u.is_on_leave ? "Mark as Unleave" : "Mark Leave"}</span>
                               </button>
                               {!u.is_on_leave && (
                                 <button

@@ -714,12 +714,22 @@ async def test_gps_required_mock_blocked_reject_marks_leave_and_early_overtime(a
     )
     assert leave_res.status_code == 200
 
-    # Login blocked on leave day
-    blocked_login = await async_client.post(
+    # Users on leave can still log in, but check-in is blocked
+    allowed_login = await async_client.post(
         "/api/v1/auth/login",
         data={"username": "early_on@example.com", "password": "Password123!"},
     )
-    assert blocked_login.status_code == 403
+    assert allowed_login.status_code == 200
+    u2_leave_headers = {
+        "Authorization": f"Bearer {allowed_login.json()['access_token']}",
+        "CF-Connecting-IP": "103.70.197.110",
+    }
+    blocked_checkin = await async_client.post(
+        "/api/v1/attendance/check-in",
+        json={},
+        headers=u2_leave_headers,
+    )
+    assert blocked_checkin.status_code == 403
 
 
 @pytest.mark.asyncio

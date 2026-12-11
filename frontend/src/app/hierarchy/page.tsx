@@ -339,10 +339,10 @@ export default function HierarchyPage() {
                                     ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200"
                                     : "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
                                 }`}
-                                title={member.is_on_leave ? "Click to remove leave status" : "Mark user as on leave"}
+                                title={member.is_on_leave ? "Click to mark as unleave" : "Mark user as on leave"}
                               >
                                 <Coffee className="w-3.5 h-3.5" />
-                                <span>{member.is_on_leave ? "On Leave" : "Mark Leave"}</span>
+                                <span>{member.is_on_leave ? "Mark as Unleave" : "Mark Leave"}</span>
                               </button>
                               {!member.is_on_leave && (
                                 <button
@@ -635,10 +635,10 @@ const TreeNode: React.FC<{
                     ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200"
                     : "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
                 }`}
-                title={node.is_on_leave ? "Click to remove leave status" : "Mark user as on leave"}
+                title={node.is_on_leave ? "Click to mark as unleave" : "Mark user as on leave"}
               >
                 <Coffee className="w-3 h-3" />
-                <span>{node.is_on_leave ? "On Leave" : "Mark Leave"}</span>
+                <span>{node.is_on_leave ? "Mark as Unleave" : "Mark Leave"}</span>
               </button>
               {!node.is_on_leave && (
                 <button

@@ -137,16 +137,7 @@ async def login_access_token(
             detail="Inactive user account. Please contact an administrator.",
         )
 
-    # 5b. Block login if user is marked on leave for today
-    if user.is_on_leave:
-        today_str = datetime.now().astimezone().strftime("%Y-%m-%d")
-        if not user.leave_date or user.leave_date == today_str:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You are marked on leave today and cannot log in.",
-            )
-
-    # 6. Success: reset rate limiter and issue JWT
+    # 6. Success: reset rate limiter and issue JWT (users on leave can still log in; only check-in is restricted)
     login_rate_limiter.record_success(ip=client_ip, email=normalized_email)
     user = await UserService.record_login(
         session,
@@ -237,16 +228,7 @@ async def login_json(
             detail="Inactive user account. Please contact an administrator.",
         )
 
-    # 5b. Block login if user is marked on leave for today
-    if user.is_on_leave:
-        today_str = datetime.now().astimezone().strftime("%Y-%m-%d")
-        if not user.leave_date or user.leave_date == today_str:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You are marked on leave today and cannot log in.",
-            )
-
-    # 6. Success: reset rate limiter and issue JWT
+    # 6. Success: reset rate limiter and issue JWT (users on leave can still log in; only check-in is restricted)
     login_rate_limiter.record_success(ip=client_ip, email=normalized_email)
     user = await UserService.record_login(
         session,
