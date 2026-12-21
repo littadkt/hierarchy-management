@@ -313,3 +313,125 @@ class LeaveRequestService:
             {"leave_request_id": str(req.id), "user_id": str(req.user_id), "status": "REJECTED"},
         )
         return req
+
+    @staticmethod
+    async def list_leave_report(
+        session: AsyncSession,
+        current_user: User,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        branch_id: Optional[uuid.UUID] = None,
+        department: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        status_filter: Optional[str] = None,
+        leave_type: Optional[str] = None,
+        search: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> dict:
+        from app.models.branch import Branch
+        from app.schemas.leave_request import LeaveReportSummary
+
+        user_alias = aliased(User)
+        conds = []
+
+        # Hierarchy scoping
+        if current_user.role == Role.SUPER_ADMIN:
+            pass
+        elif current_user.role == Role.ADMIN:
+            if current_user.branch and current_user.branch.strip():
+                conds.append(
+                    func.lower(func.trim(user_alias.branch)) == current_user.branch.strip().lower()
+                )
+        elif current_user.role in (Role.IN_CHARGE, Role.TEAM_LEADER):
+            conds.append(
+                or_(
+                    LeaveRequest.user_id == current_user.id,
+                    user_alias.manager_id == current_user.id,
+                )
+            )
+        else:
+            conds.append(LeaveRequest.user_id == current_user.id)
+
+        if start_date and start_date.strip():
+            conds.append(LeaveRequest.leave_date >= start_date.strip())
+        if end_date and end_date.strip():
+            conds.append(LeaveRequest.leave_date <= end_date.strip())
+
+        if branch_id:
+            b_obj = (
+                await session.execute(select(Branch).where(Branch.id == branch_id))
+            ).scalar_one_or_none()
+            if b_obj:
+                branch_vals = [b_obj.name.strip().lower()]
+                if b_obj.code and b_obj.code.strip():
+                    branch_vals.append(b_obj.code.strip().lower())
+                conds.append(func.lower(func.trim(user_alias.branch)).in_(branch_vals))
+
+        if department and department.strip():
+            conds.append(
+                func.lower(func.trim(user_alias.department)) == department.strip().lower()
+            )
+
+        if user_id and current_user.role != Role.STAFF:
+            conds.append(LeaveRequest.user_id == user_id)
+
+        if status_filter and status_filter.strip() and status_filter.strip().upper() != "ALL":
+            conds.append(LeaveRequest.status == status_filter.strip().upper())
+
+        if leave_type and leave_type.strip() and leave_type.strip().upper() != "ALL":
+            lt = leave_type.strip().upper()
+            if lt == "PAID":
+                conds.append(LeaveRequest.is_paid_leave.is_(True))
+            elif lt == "UNPAID":
+                conds.append(LeaveRequest.is_paid_leave.is_(False))
+
+        if search and search.strip():
+            term = f"%{search.strip()}%"
+            conds.append(
+                or_(
+                    user_alias.full_name.ilike(term),
+                    user_alias.email.ilike(term),
+                    LeaveRequest.description.ilike(term),
+                )
+            )
+
+        base_stmt = (
+            select(LeaveRequest)
+            .join(user_alias, LeaveRequest.user_id == user_alias.id)
+        )
+        if conds:
+            base_stmt = base_stmt.where(and_(*conds))
+
+        all_matching = (
+            await session.execute(
+                base_stmt.options(
+                    selectinload(LeaveRequest.user),
+                    selectinload(LeaveRequest.reviewed_by),
+                ).order_by(desc(LeaveRequest.leave_date), desc(LeaveRequest.created_at))
+            )
+        ).scalars().all()
+
+        total = len(all_matching)
+        pending_count = sum(1 for r in all_matching if r.status == "PENDING")
+        approved_count = sum(1 for r in all_matching if r.status == "APPROVED")
+        rejected_count = sum(1 for r in all_matching if r.status == "REJECTED")
+        paid_count = sum(1 for r in all_matching if r.is_paid_leave)
+        unpaid_count = sum(1 for r in all_matching if not r.is_paid_leave)
+
+        paged_items = all_matching[skip : skip + limit]
+
+        return {
+            "items": paged_items,
+            "total": total,
+            "skip": skip,
+            "limit": limit,
+            "summary": LeaveReportSummary(
+                total_requests=total,
+                pending_count=pending_count,
+                approved_count=approved_count,
+                rejected_count=rejected_count,
+                paid_count=paid_count,
+                unpaid_count=unpaid_count,
+            ),
+        }

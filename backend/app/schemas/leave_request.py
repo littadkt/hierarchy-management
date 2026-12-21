@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 import uuid
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,3 +32,20 @@ class LeaveRequestOut(BaseModel):
     reviewed_by: Optional[UserBrief] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class LeaveReportSummary(BaseModel):
+    total_requests: int = 0
+    pending_count: int = 0
+    approved_count: int = 0
+    rejected_count: int = 0
+    paid_count: int = 0
+    unpaid_count: int = 0
+
+
+class LeaveReportResponse(BaseModel):
+    items: List[LeaveRequestOut]
+    total: int
+    skip: int
+    limit: int
+    summary: LeaveReportSummary

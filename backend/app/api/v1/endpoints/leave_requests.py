@@ -6,10 +6,47 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.leave_request import LeaveRequestCreate, LeaveRequestDecision, LeaveRequestOut
+from app.schemas.leave_request import (
+    LeaveReportResponse,
+    LeaveRequestCreate,
+    LeaveRequestDecision,
+    LeaveRequestOut,
+)
 from app.services.leave_request_service import LeaveRequestService
 
 router = APIRouter()
+
+
+@router.get("/report", response_model=LeaveReportResponse)
+async def get_leave_report(
+    start_date: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    end_date: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    branch_id: Optional[uuid.UUID] = Query(None, description="Filter by Branch"),
+    department: Optional[str] = Query(None, description="Filter by Department"),
+    user_id: Optional[uuid.UUID] = Query(None, description="Filter by User"),
+    status_filter: Optional[str] = Query(None, alias="status", description="PENDING, APPROVED, or REJECTED"),
+    leave_type: Optional[str] = Query(None, description="PAID or UNPAID"),
+    search: Optional[str] = Query(None, description="Search employee name or description"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """View leave report scoped by role hierarchy with filtering and summary."""
+    return await LeaveRequestService.list_leave_report(
+        session=session,
+        current_user=current_user,
+        start_date=start_date,
+        end_date=end_date,
+        branch_id=branch_id,
+        department=department,
+        user_id=user_id,
+        status_filter=status_filter,
+        leave_type=leave_type,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
 
 
 @router.post("", response_model=LeaveRequestOut, status_code=status.HTTP_201_CREATED)

@@ -681,6 +681,23 @@ export interface CheckinQrConfig {
   updated_at: string;
 }
 
+export interface LeaveReportSummary {
+  total_requests: number;
+  pending_count: number;
+  approved_count: number;
+  rejected_count: number;
+  paid_count: number;
+  unpaid_count: number;
+}
+
+export interface LeaveReportResponse {
+  items: LeaveRequest[];
+  total: number;
+  skip: number;
+  limit: number;
+  summary: LeaveReportSummary;
+}
+
 export type WarrantyStatus =
   | "RECEIVED"
   | "SEND_TO_COMPANY"

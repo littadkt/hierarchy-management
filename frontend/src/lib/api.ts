@@ -14,6 +14,7 @@ import {
   ChecklistItem,
   DashboardStats,
   InventoryItem,
+  LeaveReportResponse,
   PurchaseRequest,
   PurchaseRequestHistory,
   PurchaseRequestStatus,
@@ -1223,6 +1224,21 @@ export const leaveRequestsApi = {
   },
   getPending: async (params?: { branch?: string }) => {
     const response = await api.get("/leave-requests/pending", { params });
+    return response.data;
+  },
+  getReport: async (params?: {
+    start_date?: string;
+    end_date?: string;
+    branch_id?: string;
+    department?: string;
+    user_id?: string;
+    status?: string;
+    leave_type?: string;
+    search?: string;
+    skip?: number;
+    limit?: number;
+  }): Promise<LeaveReportResponse> => {
+    const response = await api.get("/leave-requests/report", { params });
     return response.data;
   },
   approve: async (id: string) => {
