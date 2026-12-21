@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -65,40 +65,85 @@ export const QuickChecklistWidget: React.FC<QuickChecklistWidgetProps> = ({
   const [clearing, setClearing] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
 
-  // Drag and drop reordering state
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // Drag and drop reordering state (tracked by item ID + before/after position)
+  const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
+  const draggedItemIdRef = useRef<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    itemId: string;
+    position: "before" | "after";
+  } | null>(null);
 
-  const handleDragStart = (e: React.DragEvent, index: number) => {
-    setDraggedIndex(index);
+  const handleDragStart = (e: React.DragEvent, itemId: string) => {
+    draggedItemIdRef.current = itemId;
+    setDraggedItemId(itemId);
     e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", index.toString());
+    e.dataTransfer.setData("text/plain", itemId);
   };
 
-  const handleDragOver = (e: React.DragEvent, index: number) => {
+  const handleDragOver = (e: React.DragEvent, targetItemId: string) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
-    if (dragOverIndex !== index) {
-      setDragOverIndex(index);
-    }
-  };
-
-  const handleDrop = async (e: React.DragEvent, targetIndex: number) => {
-    e.preventDefault();
-    if (draggedIndex === null || draggedIndex === targetIndex) {
-      setDraggedIndex(null);
-      setDragOverIndex(null);
+    const activeDraggedId = draggedItemIdRef.current;
+    if (!activeDraggedId || activeDraggedId === targetItemId) {
+      if (dropTarget !== null) setDropTarget(null);
       return;
     }
 
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: "before" | "after" =
+      e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+
+    if (
+      !dropTarget ||
+      dropTarget.itemId !== targetItemId ||
+      dropTarget.position !== position
+    ) {
+      setDropTarget({ itemId: targetItemId, position });
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent, targetItemId: string) => {
+    e.preventDefault();
+    const activeDraggedId =
+      draggedItemIdRef.current || e.dataTransfer.getData("text/plain");
+    const currentTarget = dropTarget;
+
+    // Determine exact before/after position from drop coordinates as fallback
+    const rect = e.currentTarget.getBoundingClientRect();
+    const fallbackPos: "before" | "after" =
+      e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    const position =
+      currentTarget && currentTarget.itemId === targetItemId
+        ? currentTarget.position
+        : fallbackPos;
+
+    draggedItemIdRef.current = null;
+    setDraggedItemId(null);
+    setDropTarget(null);
+
+    if (!activeDraggedId || activeDraggedId === targetItemId) {
+      return;
+    }
+
+    const draggedItem = items.find((i) => i.id === activeDraggedId);
+    if (!draggedItem) return;
+
     const previous = [...items];
-    const reordered = [...items];
-    const [moved] = reordered.splice(draggedIndex, 1);
-    reordered.splice(targetIndex, 0, moved);
+    const withoutDragged = items.filter((i) => i.id !== activeDraggedId);
+    const targetIdx = withoutDragged.findIndex((i) => i.id === targetItemId);
+    if (targetIdx === -1) return;
+
+    const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+    const reordered = [...withoutDragged];
+    reordered.splice(insertIdx, 0, draggedItem);
+
+    // Skip network call if order did not change
+    const unchanged =
+      reordered.length === previous.length &&
+      reordered.every((item, idx) => item.id === previous[idx].id);
+    if (unchanged) return;
 
     setItems(reordered);
-    setDraggedIndex(null);
-    setDragOverIndex(null);
 
     try {
       await checklistApi.reorder(reordered.map((i) => i.id));
@@ -109,8 +154,9 @@ export const QuickChecklistWidget: React.FC<QuickChecklistWidgetProps> = ({
   };
 
   const handleDragEnd = () => {
-    setDraggedIndex(null);
-    setDragOverIndex(null);
+    draggedItemIdRef.current = null;
+    setDraggedItemId(null);
+    setDropTarget(null);
   };
 
   const loadItems = async () => {
@@ -550,28 +596,46 @@ export const QuickChecklistWidget: React.FC<QuickChecklistWidgetProps> = ({
               );
             }
 
+            const showBeforeIndicator =
+              dropTarget?.itemId === item.id &&
+              dropTarget.position === "before" &&
+              draggedItemId !== item.id;
+            const showAfterIndicator =
+              dropTarget?.itemId === item.id &&
+              dropTarget.position === "after" &&
+              draggedItemId !== item.id;
+
             return (
               <div
                 key={item.id}
-                draggable
-                onDragStart={(e) => handleDragStart(e, index)}
-                onDragOver={(e) => handleDragOver(e, index)}
-                onDrop={(e) => handleDrop(e, index)}
-                onDragEnd={handleDragEnd}
-                className={`p-3 rounded-2xl border transition-all flex items-center justify-between gap-2.5 group ${
-                  item.is_completed
-                    ? "bg-slate-50/60 dark:bg-slate-800/20 border-slate-200/60 dark:border-slate-800/60"
-                    : "bg-white dark:bg-slate-800/60 border-slate-200 dark:border-slate-800 shadow-xs hover:border-slate-300"
-                } ${
-                  draggedIndex === index
-                    ? "opacity-35 border-dashed border-indigo-400 bg-indigo-50/40"
-                    : ""
-                } ${
-                  dragOverIndex === index && draggedIndex !== index
-                    ? "border-t-2 border-indigo-600 dark:border-indigo-400 bg-indigo-50/20 dark:bg-indigo-950/20"
-                    : ""
-                }`}
+                onDragOver={(e) => handleDragOver(e, item.id)}
+                onDrop={(e) => handleDrop(e, item.id)}
+                className="relative"
               >
+                {showBeforeIndicator && (
+                  <div className="flex items-center pb-1.5 pointer-events-none animate-in fade-in duration-100">
+                    <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 dark:bg-indigo-400 ring-2 ring-indigo-200 dark:ring-indigo-900 shrink-0" />
+                    <div className="flex-1 h-0.5 bg-indigo-600 dark:bg-indigo-400 rounded-full shadow-[0_0_8px_rgba(79,70,229,0.6)]" />
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-bold uppercase tracking-wider shrink-0">
+                      Drop here
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, item.id)}
+                  onDragEnd={handleDragEnd}
+                  className={`p-3 rounded-2xl border transition-all flex items-center justify-between gap-2.5 group ${
+                    item.is_completed
+                      ? "bg-slate-50/60 dark:bg-slate-800/20 border-slate-200/60 dark:border-slate-800/60"
+                      : "bg-white dark:bg-slate-800/60 border-slate-200 dark:border-slate-800 shadow-xs hover:border-slate-300"
+                  } ${
+                    draggedItemId === item.id
+                      ? "opacity-40 scale-[0.99] border-dashed border-indigo-400 bg-indigo-50/40 dark:bg-indigo-950/30"
+                      : ""
+                  }`}
+                >
                 {/* Drag Handle */}
                 <div
                   className="text-slate-300 dark:text-slate-600 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-grab active:cursor-grabbing shrink-0"
@@ -656,6 +720,17 @@ export const QuickChecklistWidget: React.FC<QuickChecklistWidgetProps> = ({
                     )}
                   </button>
                 </div>
+                </div>
+
+                {showAfterIndicator && (
+                  <div className="flex items-center pt-1.5 pointer-events-none animate-in fade-in duration-100">
+                    <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 dark:bg-indigo-400 ring-2 ring-indigo-200 dark:ring-indigo-900 shrink-0" />
+                    <div className="flex-1 h-0.5 bg-indigo-600 dark:bg-indigo-400 rounded-full shadow-[0_0_8px_rgba(79,70,229,0.6)]" />
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-bold uppercase tracking-wider shrink-0">
+                      Drop here
+                    </span>
+                  </div>
+                )}
               </div>
             );
           })
