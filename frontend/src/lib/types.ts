@@ -698,6 +698,37 @@ export interface LeaveReportResponse {
   summary: LeaveReportSummary;
 }
 
+export interface LeaveCalendarUserItem {
+  user_id: string;
+  full_name: string;
+  email?: string | null;
+  role: Role;
+  branch?: string | null;
+  department?: string | null;
+  is_paid_leave: boolean;
+  reason?: string | null;
+  source: string;
+  leave_status?: string;
+  total_leaves: number;
+  month_leaves: number;
+  paid_leaves_total: number;
+  unpaid_leaves_total: number;
+}
+
+export interface LeaveCalendarDay {
+  date: string;
+  count: number;
+  pending_count?: number;
+  paid_count: number;
+  unpaid_count: number;
+  users: LeaveCalendarUserItem[];
+}
+
+export interface LeaveCalendarResponse {
+  month: string;
+  days: LeaveCalendarDay[];
+}
+
 export type WarrantyStatus =
   | "RECEIVED"
   | "SEND_TO_COMPANY"

@@ -49,3 +49,34 @@ class LeaveReportResponse(BaseModel):
     skip: int
     limit: int
     summary: LeaveReportSummary
+
+
+class LeaveCalendarUserItem(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+    email: Optional[str] = None
+    role: str
+    branch: Optional[str] = None
+    department: Optional[str] = None
+    is_paid_leave: bool = False
+    reason: Optional[str] = None
+    source: str = "LEAVE_REQUEST"
+    leave_status: str = "APPROVED"
+    total_leaves: int = 0
+    month_leaves: int = 0
+    paid_leaves_total: int = 0
+    unpaid_leaves_total: int = 0
+
+
+class LeaveCalendarDay(BaseModel):
+    date: str
+    count: int
+    pending_count: int = 0
+    paid_count: int = 0
+    unpaid_count: int = 0
+    users: List[LeaveCalendarUserItem] = []
+
+
+class LeaveCalendarResponse(BaseModel):
+    month: str
+    days: List[LeaveCalendarDay] = []

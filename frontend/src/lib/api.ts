@@ -14,6 +14,7 @@ import {
   ChecklistItem,
   DashboardStats,
   InventoryItem,
+  LeaveCalendarResponse,
   LeaveReportResponse,
   PurchaseRequest,
   PurchaseRequestHistory,
@@ -1239,6 +1240,16 @@ export const leaveRequestsApi = {
     limit?: number;
   }): Promise<LeaveReportResponse> => {
     const response = await api.get("/leave-requests/report", { params });
+    return response.data;
+  },
+  getCalendar: async (params?: {
+    month?: string;
+    branch_id?: string;
+    department?: string;
+    leave_type?: string;
+    status?: string;
+  }): Promise<LeaveCalendarResponse> => {
+    const response = await api.get("/leave-requests/calendar", { params });
     return response.data;
   },
   approve: async (id: string) => {

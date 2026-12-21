@@ -49,6 +49,7 @@ import {
   Department,
   LeaveRequest,
   LeaveReportSummary,
+  LeaveCalendarDay,
   UserBrief,
   BufferStatus,
 } from "@/lib/types";
@@ -211,6 +212,23 @@ export default function AttendancePage() {
   const [leaveReportType, setLeaveReportType] = useState<"ALL" | "PAID" | "UNPAID">("ALL");
   const [leaveReportSearch, setLeaveReportSearch] = useState("");
   const [leaveReportPage, setLeaveReportPage] = useState(0);
+
+  // Leave Calendar state
+  const [leaveCalendarMonth, setLeaveCalendarMonth] = useState("");
+  const [leaveCalendarDays, setLeaveCalendarDays] = useState<LeaveCalendarDay[]>([]);
+  const [leaveCalendarLoading, setLeaveCalendarLoading] = useState(false);
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
+  const [todayIsoDate, setTodayIsoDate] = useState("");
+
+  useEffect(() => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    setLeaveCalendarMonth(`${yyyy}-${mm}`);
+    setTodayIsoDate(`${yyyy}-${mm}-${dd}`);
+    setSelectedCalendarDate(`${yyyy}-${mm}-${dd}`);
+  }, []);
 
   // My History state
   const [myRecords, setMyRecords] = useState<AttendanceRecord[]>([]);
@@ -451,6 +469,71 @@ export default function AttendancePage() {
     }
   }, [activeTab, fetchLeaveReport]);
 
+  const fetchLeaveCalendar = useCallback(async () => {
+    if (!leaveCalendarMonth) return;
+    setLeaveCalendarLoading(true);
+    try {
+      const data = await leaveRequestsApi.getCalendar({
+        month: leaveCalendarMonth,
+        branch_id: leaveReportBranchId || undefined,
+        department: leaveReportDept.trim() || undefined,
+        leave_type: leaveReportType !== "ALL" ? leaveReportType : undefined,
+        status: leaveReportStatus !== "ALL" ? leaveReportStatus : undefined,
+      });
+      setLeaveCalendarDays(data.days || []);
+    } catch (err) {
+      console.error("Failed to fetch leave calendar:", err);
+    } finally {
+      setLeaveCalendarLoading(false);
+    }
+  }, [leaveCalendarMonth, leaveReportBranchId, leaveReportDept, leaveReportType, leaveReportStatus]);
+
+  useEffect(() => {
+    if (activeTab === "leave_report" && leaveCalendarMonth) {
+      fetchLeaveCalendar();
+    }
+  }, [activeTab, leaveCalendarMonth, fetchLeaveCalendar]);
+
+  const leaveCalendarByDate = useMemo(() => {
+    const map: Record<string, LeaveCalendarDay> = {};
+    for (const d of leaveCalendarDays) {
+      map[d.date] = d;
+    }
+    return map;
+  }, [leaveCalendarDays]);
+
+  const calendarGridCells = useMemo(() => {
+    if (!leaveCalendarMonth) return [];
+    const [yStr, mStr] = leaveCalendarMonth.split("-");
+    const year = Number(yStr);
+    const monthIdx = Number(mStr) - 1;
+    if (!year || monthIdx < 0) return [];
+    const firstWeekday = new Date(year, monthIdx, 1).getDay();
+    const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
+    const cells: Array<{ dateStr: string | null; dayNum: number | null }> = [];
+    for (let i = 0; i < firstWeekday; i++) {
+      cells.push({ dateStr: null, dayNum: null });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = `${yStr}-${mStr}-${String(d).padStart(2, "0")}`;
+      cells.push({ dateStr, dayNum: d });
+    }
+    return cells;
+  }, [leaveCalendarMonth]);
+
+  const shiftCalendarMonth = (delta: number) => {
+    if (!leaveCalendarMonth) return;
+    const [yStr, mStr] = leaveCalendarMonth.split("-");
+    const d = new Date(Number(yStr), Number(mStr) - 1 + delta, 1);
+    const nextMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    setLeaveCalendarMonth(nextMonth);
+    setSelectedCalendarDate(null);
+  };
+
+  const selectedCalendarDayData = selectedCalendarDate
+    ? leaveCalendarByDate[selectedCalendarDate] || null
+    : null;
+
   // Real-time synchronization (debounced to prevent duplicate bursts)
   useRealtimeEvent(["ATTENDANCE_UPDATED", "LEAVE_REQUEST_UPDATED"], () => {
     if (realtimeSyncDebounceRef.current) {
@@ -464,6 +547,7 @@ export default function AttendancePage() {
         fetchTeamReport();
       } else if (activeTab === "leave_report") {
         fetchLeaveReport();
+        fetchLeaveCalendar();
       }
     }, 300);
   });
@@ -1946,6 +2030,234 @@ export default function AttendancePage() {
         {/* TAB 3: LEAVE REPORT */}
         {activeTab === "leave_report" && (
           <div className="space-y-6">
+            {/* Leave Calendar & Selected Date Details */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Calendar Grid (7 cols) */}
+              <div className="lg:col-span-7 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-indigo-500" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Leave Calendar
+                    </h3>
+                    {leaveCalendarLoading && (
+                      <span className="text-[11px] text-slate-400">Loading...</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => shiftCalendarMonth(-1)}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      title="Previous month"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 min-w-[115px] text-center">
+                      {leaveCalendarMonth
+                        ? new Date(
+                            Number(leaveCalendarMonth.split("-")[0]),
+                            Number(leaveCalendarMonth.split("-")[1]) - 1,
+                            1
+                          ).toLocaleDateString(undefined, { month: "long", year: "numeric" })
+                        : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => shiftCalendarMonth(1)}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      title="Next month"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                    {todayIsoDate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLeaveCalendarMonth(todayIsoDate.slice(0, 7));
+                          setSelectedCalendarDate(todayIsoDate);
+                        }}
+                        className="ml-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 cursor-pointer"
+                      >
+                        Today
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Weekday Headers */}
+                <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                    <div key={d} className="py-1">
+                      {d}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Calendar Days */}
+                <div className="grid grid-cols-7 gap-1.5">
+                  {calendarGridCells.map((cell, idx) => {
+                    if (!cell.dateStr || !cell.dayNum) {
+                      return <div key={`empty-${idx}`} className="h-14 sm:h-16 rounded-xl bg-slate-50/40 dark:bg-slate-800/20" />;
+                    }
+                    const dayInfo = leaveCalendarByDate[cell.dateStr];
+                    const leaveCount = dayInfo?.count || 0;
+                    const pendingCount = dayInfo?.pending_count || 0;
+                    const approvedCount = Math.max(0, leaveCount - pendingCount);
+                    const isSelected = selectedCalendarDate === cell.dateStr;
+                    const isToday = todayIsoDate === cell.dateStr;
+
+                    return (
+                      <button
+                        key={cell.dateStr}
+                        type="button"
+                        onClick={() => setSelectedCalendarDate(cell.dateStr)}
+                        className={`h-16 sm:h-18 p-1.5 rounded-xl border text-left flex flex-col justify-between transition cursor-pointer ${
+                          isSelected
+                            ? "border-indigo-600 bg-indigo-50/90 dark:bg-indigo-950/60 ring-2 ring-indigo-500/30"
+                            : leaveCount > 0
+                            ? "border-amber-200 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20 hover:border-amber-400"
+                            : "border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between w-full">
+                          <span
+                            className={`text-xs font-bold ${
+                              isToday
+                                ? "px-1.5 py-0.5 rounded-md bg-indigo-600 text-white"
+                                : isSelected
+                                ? "text-indigo-700 dark:text-indigo-300"
+                                : "text-slate-700 dark:text-slate-300"
+                            }`}
+                          >
+                            {cell.dayNum}
+                          </span>
+                        </div>
+
+                        {leaveCount > 0 && (
+                          <div className="flex flex-col gap-0.5 w-full">
+                            {approvedCount > 0 && (
+                              <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 border border-emerald-300/60 dark:border-emerald-700/60 truncate max-w-full">
+                                {approvedCount} {approvedCount === 1 ? "leave" : "leaves"}
+                              </span>
+                            )}
+                            {pendingCount > 0 && (
+                              <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 border border-amber-300/60 dark:border-amber-700/60 truncate max-w-full">
+                                {pendingCount} pending
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Selected Date Leave Details (5 cols) */}
+              <div className="lg:col-span-5 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {selectedCalendarDate
+                        ? `Leaves on ${selectedCalendarDate}`
+                        : "Select a Date"}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {selectedCalendarDayData
+                        ? `${selectedCalendarDayData.count} ${
+                            selectedCalendarDayData.count === 1 ? "user" : "users"
+                          } on leave (${selectedCalendarDayData.paid_count} paid, ${
+                            selectedCalendarDayData.unpaid_count
+                          } unpaid)`
+                        : "Click any date on the calendar to view users on leave"}
+                    </p>
+                  </div>
+                  {selectedCalendarDayData && (
+                    <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                      {selectedCalendarDayData.count}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-3 flex-1 overflow-y-auto max-h-[360px] space-y-2.5 pr-1">
+                  {!selectedCalendarDate ? (
+                    <div className="py-12 text-center text-xs text-slate-400">
+                      Tap a date on the calendar to inspect leave details.
+                    </div>
+                  ) : !selectedCalendarDayData || selectedCalendarDayData.users.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">
+                      No users are on leave on {selectedCalendarDate}.
+                    </div>
+                  ) : (
+                    selectedCalendarDayData.users.map((u) => (
+                      <div
+                        key={u.user_id}
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {u.full_name}
+                              </span>
+                              <RoleBadge role={u.role} />
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {u.branch || "General"}
+                              {u.department ? ` • ${u.department}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            {u.leave_status === "PENDING" ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                                Pending Request
+                              </span>
+                            ) : u.leave_status === "REJECTED" ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800">
+                                Rejected
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                                Approved
+                              </span>
+                            )}
+                            {u.is_paid_leave ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800">
+                                Paid Leave
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800">
+                                Unpaid Leave
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {u.reason && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {u.reason}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/60 text-[10px] font-semibold">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-700/70 text-slate-800 dark:text-slate-200">
+                            Total Leaves: {u.total_leaves}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300">
+                            This Month: {u.month_leaves}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300">
+                            {u.paid_leaves_total} Paid / {u.unpaid_leaves_total} Unpaid
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* Leave Summary KPI Cards */}
             {leaveReportSummary && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">

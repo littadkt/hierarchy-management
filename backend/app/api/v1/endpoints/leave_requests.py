@@ -7,6 +7,7 @@ from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.leave_request import (
+    LeaveCalendarResponse,
     LeaveReportResponse,
     LeaveRequestCreate,
     LeaveRequestDecision,
@@ -46,6 +47,28 @@ async def get_leave_report(
         search=search,
         skip=skip,
         limit=limit,
+    )
+
+
+@router.get("/calendar", response_model=LeaveCalendarResponse)
+async def get_leave_calendar(
+    month: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}$", description="YYYY-MM"),
+    branch_id: Optional[uuid.UUID] = Query(None, description="Filter by Branch"),
+    department: Optional[str] = Query(None, description="Filter by Department"),
+    leave_type: Optional[str] = Query(None, description="PAID or UNPAID"),
+    status_filter: Optional[str] = Query(None, alias="status", description="ALL, PENDING, APPROVED, or REJECTED"),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    """Get monthly leave calendar with per-day user counts and user total leave counts."""
+    return await LeaveRequestService.get_leave_calendar(
+        session=session,
+        current_user=current_user,
+        month=month,
+        branch_id=branch_id,
+        department=department,
+        leave_type=leave_type,
+        status_filter=status_filter,
     )
 
 

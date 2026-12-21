@@ -435,3 +435,232 @@ class LeaveRequestService:
                 unpaid_count=unpaid_count,
             ),
         }
+
+    @staticmethod
+    async def get_leave_calendar(
+        session: AsyncSession,
+        current_user: User,
+        month: Optional[str] = None,
+        branch_id: Optional[uuid.UUID] = None,
+        department: Optional[str] = None,
+        leave_type: Optional[str] = None,
+        status_filter: Optional[str] = None,
+    ) -> dict:
+        import calendar as py_calendar
+        from collections import defaultdict
+        from app.models.branch import Branch
+        from app.schemas.leave_request import LeaveCalendarDay, LeaveCalendarUserItem
+
+        now_local = datetime.now().astimezone()
+        target_month = month.strip() if month and month.strip() else now_local.strftime("%Y-%m")
+        try:
+            year_num, month_num = map(int, target_month.split("-"))
+            last_day_num = py_calendar.monthrange(year_num, month_num)[1]
+        except Exception:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid month format. Expected YYYY-MM.",
+            )
+
+        month_start = f"{year_num:04d}-{month_num:02d}-01"
+        month_end = f"{year_num:04d}-{month_num:02d}-{last_day_num:02d}"
+
+        branch_vals: list[str] | None = None
+        if branch_id:
+            b_obj = (
+                await session.execute(select(Branch).where(Branch.id == branch_id))
+            ).scalar_one_or_none()
+            if b_obj:
+                branch_vals = [b_obj.name.strip().lower()]
+                if b_obj.code and b_obj.code.strip():
+                    branch_vals.append(b_obj.code.strip().lower())
+
+        def _scope_user_filters(u_alias):
+            c = []
+            if current_user.role == Role.SUPER_ADMIN:
+                pass
+            elif current_user.role == Role.ADMIN:
+                if current_user.branch and current_user.branch.strip():
+                    c.append(func.lower(func.trim(u_alias.branch)) == current_user.branch.strip().lower())
+            elif current_user.role in (Role.IN_CHARGE, Role.TEAM_LEADER):
+                c.append(or_(u_alias.id == current_user.id, u_alias.manager_id == current_user.id))
+            else:
+                c.append(u_alias.id == current_user.id)
+
+            if branch_vals:
+                c.append(func.lower(func.trim(u_alias.branch)).in_(branch_vals))
+            if department and department.strip():
+                c.append(func.lower(func.trim(u_alias.department)) == department.strip().lower())
+            return c
+
+        normalized_status = (status_filter or "ALL").strip().upper()
+
+        # 1. Attendance leave records in the target month (only when ALL or APPROVED)
+        att_rows = []
+        if normalized_status in ("ALL", "APPROVED", ""):
+            u_att = aliased(User)
+            att_conds = [
+                Attendance.date >= month_start,
+                Attendance.date <= month_end,
+                Attendance.status.in_([AttendanceStatus.ON_LEAVE.value, AttendanceStatus.PAID_LEAVE.value]),
+                *_scope_user_filters(u_att),
+            ]
+            att_rows = (
+                await session.execute(
+                    select(Attendance)
+                    .join(u_att, Attendance.user_id == u_att.id)
+                    .options(selectinload(Attendance.user))
+                    .where(and_(*att_conds))
+                )
+            ).scalars().all()
+
+        # 2. Leave requests in the target month (PENDING + APPROVED by default, or specific status)
+        u_lr = aliased(User)
+        lr_statuses = (
+            [normalized_status]
+            if normalized_status in ("PENDING", "APPROVED", "REJECTED")
+            else ["APPROVED", "PENDING"]
+        )
+        lr_conds = [
+            LeaveRequest.leave_date >= month_start,
+            LeaveRequest.leave_date <= month_end,
+            LeaveRequest.status.in_(lr_statuses),
+            *_scope_user_filters(u_lr),
+        ]
+        lr_rows = (
+            await session.execute(
+                select(LeaveRequest)
+                .join(u_lr, LeaveRequest.user_id == u_lr.id)
+                .options(selectinload(LeaveRequest.user))
+                .where(and_(*lr_conds))
+            )
+        ).scalars().all()
+
+        # Merge unique (date, user_id) entries
+        # key: (date, user_id) -> dict
+        by_day_user: dict[tuple[str, uuid.UUID], dict] = {}
+
+        for att in att_rows:
+            if not att.user:
+                continue
+            is_paid = att.status == AttendanceStatus.PAID_LEAVE.value
+            by_day_user[(att.date, att.user_id)] = {
+                "user": att.user,
+                "is_paid_leave": is_paid,
+                "reason": att.check_in_note or att.rejection_reason or ("Paid Leave" if is_paid else "Marked on Leave"),
+                "source": "ATTENDANCE",
+                "leave_status": "APPROVED",
+            }
+
+        for lr in lr_rows:
+            if not lr.user:
+                continue
+            key = (lr.leave_date, lr.user_id)
+            if key not in by_day_user:
+                by_day_user[key] = {
+                    "user": lr.user,
+                    "is_paid_leave": bool(lr.is_paid_leave),
+                    "reason": lr.description,
+                    "source": "LEAVE_REQUEST",
+                    "leave_status": lr.status,
+                }
+            else:
+                if lr.description:
+                    by_day_user[key]["reason"] = lr.description
+                if lr.is_paid_leave:
+                    by_day_user[key]["is_paid_leave"] = True
+
+        # Optional leave_type filter
+        lt_filter = (leave_type or "").strip().upper()
+        if lt_filter in ("PAID", "UNPAID"):
+            want_paid = lt_filter == "PAID"
+            by_day_user = {
+                k: v for k, v in by_day_user.items() if v["is_paid_leave"] == want_paid
+            }
+
+        # Compute overall & month leave totals for all users appearing in this calendar
+        involved_user_ids = list({uid for (_, uid) in by_day_user.keys()})
+        user_totals: dict[uuid.UUID, dict[str, int]] = defaultdict(
+            lambda: {"total": 0, "month": 0, "paid": 0, "unpaid": 0}
+        )
+
+        if involved_user_ids:
+            all_att_leaves = (
+                await session.execute(
+                    select(Attendance.user_id, Attendance.date, Attendance.status).where(
+                        Attendance.user_id.in_(involved_user_ids),
+                        Attendance.status.in_(
+                            [AttendanceStatus.ON_LEAVE.value, AttendanceStatus.PAID_LEAVE.value]
+                        ),
+                    )
+                )
+            ).all()
+
+            all_lr_leaves = (
+                await session.execute(
+                    select(LeaveRequest.user_id, LeaveRequest.leave_date, LeaveRequest.is_paid_leave).where(
+                        LeaveRequest.user_id.in_(involved_user_ids),
+                        LeaveRequest.status == "APPROVED",
+                    )
+                )
+            ).all()
+
+            seen_all: dict[tuple[uuid.UUID, str], bool] = {}
+            for uid, dt, st in all_att_leaves:
+                seen_all[(uid, dt)] = st == AttendanceStatus.PAID_LEAVE.value
+            for uid, dt, is_p in all_lr_leaves:
+                if (uid, dt) not in seen_all:
+                    seen_all[(uid, dt)] = bool(is_p)
+                elif is_p:
+                    seen_all[(uid, dt)] = True
+
+            for (uid, dt), is_p in seen_all.items():
+                user_totals[uid]["total"] += 1
+                if month_start <= dt <= month_end:
+                    user_totals[uid]["month"] += 1
+                if is_p:
+                    user_totals[uid]["paid"] += 1
+                else:
+                    user_totals[uid]["unpaid"] += 1
+
+        days_map: dict[str, list[LeaveCalendarUserItem]] = defaultdict(list)
+        for (dt, uid), info in by_day_user.items():
+            u = info["user"]
+            totals = user_totals[uid]
+            days_map[dt].append(
+                LeaveCalendarUserItem(
+                    user_id=uid,
+                    full_name=u.full_name,
+                    email=u.email,
+                    role=u.role.value if hasattr(u.role, "value") else str(u.role),
+                    branch=u.branch,
+                    department=u.department,
+                    is_paid_leave=info["is_paid_leave"],
+                    reason=info["reason"],
+                    source=info["source"],
+                    leave_status=info["leave_status"],
+                    total_leaves=totals["total"],
+                    month_leaves=totals["month"],
+                    paid_leaves_total=totals["paid"],
+                    unpaid_leaves_total=totals["unpaid"],
+                )
+            )
+
+        days_out: list[LeaveCalendarDay] = []
+        for dt in sorted(days_map.keys()):
+            users_list_day = sorted(days_map[dt], key=lambda x: x.full_name.lower())
+            paid_c = sum(1 for x in users_list_day if x.is_paid_leave)
+            unpaid_c = len(users_list_day) - paid_c
+            pending_c = sum(1 for x in users_list_day if x.leave_status == "PENDING")
+            days_out.append(
+                LeaveCalendarDay(
+                    date=dt,
+                    count=len(users_list_day),
+                    pending_count=pending_c,
+                    paid_count=paid_c,
+                    unpaid_count=unpaid_c,
+                    users=users_list_day,
+                )
+            )
+
+        return {"month": target_month, "days": days_out}
